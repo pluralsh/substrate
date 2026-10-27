@@ -54,3 +54,7 @@ This is the list of up-to-date description of current preview features.
 ### `PerTemplateSnapshotLocation`
 
 `PerTemplateSnapshotLocation` lets each `ActorTemplate` store actor snapshots under its own object-storage URI prefix instead of `ate-api-server`'s cluster-wide `--snapshot-location`. Enable it to isolate snapshot storage across buckets or prefixes per workload or tenant, or to deploy `ate-api-server` without a cluster-wide default snapshot location. Enable `--preview=PerTemplateSnapshotLocation` on the server, opt in on the client, and set `snapshot_config.storage_location` on `ActorTemplate`. See full documentation at [Snapshot Storage Layout](api-guide.md#snapshot-storage-layout) and [Snapshot storage](../guides/operator-install.md#snapshot-storage).
+
+### `RootfsUpperDisks`
+
+`RootfsUpperDisks` makes microVM workers keep each cold-booted container's writable rootfs upper on its own virtio-blk ext4 disk instead of the shared virtio-fs directory. Writes then go through the guest's page cache rather than virtiofsd's, so heavy writers no longer grow host memory outside the actor's booking. Enable `--preview=RootfsUpperDisks` on the server; no client opt-in is required.

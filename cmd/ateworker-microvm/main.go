@@ -249,7 +249,7 @@ func do(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ateworkerService := NewService(*podUID, *chBinary, *guestDebug, *maxActors, tunnel, actorLogger, bootID, families)
+	ateworkerService := NewService(*podUID, *chBinary, *guestDebug, previewGates.IsEnabled(preview.GateRootfsUpperDisks), *maxActors, tunnel, actorLogger, bootID, families)
 	ateworkerService.throttleMemory = cgroup.PSIEnabled(cgroup.Root)
 	if !ateworkerService.throttleMemory {
 		slog.WarnContext(ctx, "Kernel has no cgroup memory pressure (PSI), so actor cgroups get no memory limit and an actor over its booking can restart the worker")
@@ -411,6 +411,9 @@ type AteWorkerService struct {
 	chBinary   string
 	guestDebug bool
 	families   actornet.IPFamilies
+	// upperDisks puts cold-booted containers' rootfs uppers on virtio-blk
+	// disks (rootfsdisk.go).
+	upperDisks bool
 
 	// snapshotWrites holds a slot per CH snapshot write in flight, whose page
 	// cache memoryReservedBytes budgets for.
@@ -443,7 +446,7 @@ type AteWorkerService struct {
 var _ ateworkerpb.WorkerServer = (*AteWorkerService)(nil)
 
 // NewService creates a new AteWorkerService.
-func NewService(podUID, chBinary string, guestDebug bool, maxActors int, tunnel *atunnel.Tunnel, actorLogger *actorlog.ActorLogger, bootID string, families actornet.IPFamilies) *AteWorkerService {
+func NewService(podUID, chBinary string, guestDebug, upperDisks bool, maxActors int, tunnel *atunnel.Tunnel, actorLogger *actorlog.ActorLogger, bootID string, families actornet.IPFamilies) *AteWorkerService {
 	s := &AteWorkerService{
 		allowPrivilegedActors: *allowPrivilegedActors,
 		locks:                 actorlock.New(),
@@ -455,6 +458,7 @@ func NewService(podUID, chBinary string, guestDebug bool, maxActors int, tunnel 
 		chBinary:              chBinary,
 		guestDebug:            guestDebug,
 		families:              families,
+		upperDisks:            upperDisks,
 		snapshotWrites:        make(chan struct{}, snapshotWriteSlots),
 		tunnel:                tunnel,
 		actorLogger:           actorLogger,
