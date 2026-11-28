@@ -698,15 +698,20 @@ func nodeSelectorRequirementToApply(req *corev1.NodeSelectorRequirement) *corev1
 	return ac
 }
 
-// allowsPrivilegedActors reports whether the pool opts its microvm workers in
-// to privileged actors. The CRD rejects the field on other classes; this
-// checks the class again so a stale or hand-edited object cannot pass the
-// flag to a gVisor worker.
-func allowsPrivilegedActors(wp *atev1.WorkerPool) bool {
-	for _, c := range wp.Spec.SandboxClasses {
-		if c.Name == atev1.SandboxClassMicroVM && ptr.Deref(c.AllowPrivilegedActors, false) {
-			return true
-		}
+// withoutPrivilegedActors returns a copy of wp with allowPrivilegedActors
+// cleared on every sandbox class.
+func withoutPrivilegedActors(wp *atev1.WorkerPool) *atev1.WorkerPool {
+	out := wp.DeepCopy()
+	for i := range out.Spec.SandboxClasses {
+		out.Spec.SandboxClasses[i].AllowPrivilegedActors = nil
 	}
-	return false
+	return out
+}
+
+// allowsPrivilegedActors reports whether the pool opts its workers in to
+// privileged actors.
+func allowsPrivilegedActors(wp *atev1.WorkerPool) bool {
+	return slices.ContainsFunc(wp.Spec.SandboxClasses, func(c atev1.WorkerPoolSandboxClass) bool {
+		return ptr.Deref(c.AllowPrivilegedActors, false)
+	})
 }

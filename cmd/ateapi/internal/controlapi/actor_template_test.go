@@ -146,6 +146,43 @@ func TestCreateActorTemplate_RequiresSnapshotLocation(t *testing.T) {
 	}
 }
 
+// TestCreateActorTemplate_DisablePrivilegedActors pins that
+// --disable-privileged-actors rejects only templates with a privileged
+// container.
+func TestCreateActorTemplate_DisablePrivilegedActors(t *testing.T) {
+	for i, tt := range []struct {
+		name       string
+		disable    bool
+		privileged bool
+		wantCode   codes.Code
+	}{
+		{name: "allowed", privileged: true, wantCode: codes.OK},
+		{name: "disabled, privileged", disable: true, privileged: true, wantCode: codes.FailedPrecondition},
+		{name: "disabled, unprivileged", disable: true, wantCode: codes.OK},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			persistence := newTestPersistence(t)
+			impl := newServiceImpl(persistence, nil, testGates)
+			impl.clusterSnapshotLocation = "gs://cluster-bucket/"
+			impl.disablePrivilegedActors = tt.disable
+			s := &RPCService{impl: impl}
+			ctx := context.Background()
+			if _, err := persistence.CreateAtespace(ctx, &ateapi.Atespace{Metadata: &ateapi.ResourceMetadata{Name: "ns1"}}); err != nil {
+				t.Fatalf("CreateAtespace failed: %v", err)
+			}
+			req := &ateapi.CreateActorTemplateRequest{ActorTemplate: validActorTemplate(func(tmpl *ateapi.ActorTemplate) {
+				tmpl.Metadata = &ateapi.ResourceMetadata{Atespace: "ns1", Name: fmt.Sprintf("tmpl-%d", i)}
+				if tt.privileged {
+					tmpl.Containers[0].SecurityContext = &ateapi.SecurityContext{Privileged: true}
+				}
+			})}
+			if _, err := s.CreateActorTemplate(ctx, req); apierror.Code(err) != tt.wantCode {
+				t.Errorf("CreateActorTemplate error = %v, want code %v", err, tt.wantCode)
+			}
+		})
+	}
+}
+
 // TestCreateActorTemplateIgnoresServerOwnedFields pins the create contract:
 // status on the request is dropped and new templates start with an empty
 // status. The store persists whatever the handler hands it, so the handler is

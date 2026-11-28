@@ -96,6 +96,9 @@ type Config struct {
 	TemplateReconcilerWorkers   int
 	IncludeErrorDebugInfo       bool
 	PreviewGates                *preview.Gates
+	// DisablePrivilegedActors rejects new ActorTemplates with a privileged
+	// container.
+	DisablePrivilegedActors bool
 
 	Meter metric.Meter
 }
@@ -172,6 +175,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		cfg.ActorJWTAuthorities,
 		cfg.SnapshotLocation,
 		cfg.PreviewGates,
+		cfg.DisablePrivilegedActors,
 	)
 
 	methodGates, err := controlapi.PreviewMethodGates(ateapi.File_api_ateapi_v1_ateapi_proto.Services())

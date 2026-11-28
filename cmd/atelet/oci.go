@@ -83,8 +83,7 @@ func resolveCapabilities(caps *ateletpb.Capabilities) []string {
 
 // resolveContainerCapabilities is resolveCapabilities, except that a
 // privileged container gets every capability. Whether the worker may run it
-// privileged at all is the worker's decision (see ateworker-microvm's
-// --allow-privileged-actors).
+// privileged at all is the worker's decision (its --allow-privileged-actors).
 func resolveContainerCapabilities(sc *ateletpb.SecurityContext) []string {
 	if !sc.GetPrivileged() {
 		return resolveCapabilities(sc.GetCapabilities())

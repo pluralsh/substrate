@@ -432,20 +432,61 @@ func TestRestoreWorkloadRejectsEmptyRestoreDir(t *testing.T) {
 	}
 }
 
-// gVisor never runs a privileged container: the privileged shape relies on a
-// VM boundary.
-func TestWriteSpecRejectsPrivileged(t *testing.T) {
-	root := t.TempDir()
-	actorDirs := &ateworkerpb.ActorDirs{RootDir: root, OciBundleDir: filepath.Join(root, "bundles")}
-	if err := os.MkdirAll(ociBundlePath(actorDirs, "app"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	r := &runsc{
-		actorUID:   "uid-a",
-		actorDirs:  actorDirs,
-		containers: []*ateworkerpb.Container{{Name: "app", ContainerSpec: &ateworkerpb.ContainerSpec{Args: []string{"/app"}, Privileged: true}}},
-	}
-	if err := r.writeSpec("app"); status.Code(err) != codes.FailedPrecondition {
-		t.Errorf("writeSpec(app) = %v, want FailedPrecondition", err)
+// A privileged container runs only on a worker started with
+// --allow-privileged-actors, which then shapes it for a container engine and
+// boots the sandbox with ocispec.RunscPrivilegedFlags.
+func TestPrivilegedContainer(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		allow      bool
+		privileged bool
+		wantCode   codes.Code
+		wantFlags  bool
+	}{
+		{name: "denied", privileged: true, wantCode: codes.FailedPrecondition},
+		{name: "allowed", allow: true, privileged: true, wantCode: codes.OK, wantFlags: true},
+		{name: "unprivileged on an allowing worker", allow: true, wantCode: codes.OK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			actorDirs := &ateworkerpb.ActorDirs{RootDir: root, OciBundleDir: filepath.Join(root, "bundles")}
+			if err := os.MkdirAll(ociBundlePath(actorDirs, "app"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			r := &runsc{
+				actorUID:        "uid-a",
+				actorDirs:       actorDirs,
+				containers:      []*ateworkerpb.Container{{Name: "app", ContainerSpec: &ateworkerpb.ContainerSpec{Args: []string{"/app"}, Privileged: tc.privileged}}},
+				flags:           mustFlagStore(t),
+				allowPrivileged: tc.allow,
+			}
+			err := r.writeSpec("app")
+			if status.Code(err) != tc.wantCode {
+				t.Fatalf("writeSpec(app) = %v, want %v", err, tc.wantCode)
+			}
+			for _, cmd := range []string{"create", "restore"} {
+				args := r.buildArgs(cmd, ocispec.SandboxID)
+				for _, f := range ocispec.RunscPrivilegedFlags {
+					if got := slices.Contains(args, f); got != tc.wantFlags {
+						t.Errorf("%s args contain %s = %v, want %v (args %v)", cmd, f, got, tc.wantFlags, args)
+					}
+				}
+			}
+			if err != nil {
+				return
+			}
+			b, err := os.ReadFile(filepath.Join(ociBundlePath(actorDirs, "app"), "config.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var spec specs.Spec
+			if err := json.Unmarshal(b, &spec); err != nil {
+				t.Fatal(err)
+			}
+			hasCgroup := slices.ContainsFunc(spec.Mounts, func(m specs.Mount) bool { return m.Destination == "/sys/fs/cgroup" })
+			if hasCgroup != tc.privileged {
+				t.Errorf("cgroup mount present = %v, want %v (mounts %v)", hasCgroup, tc.privileged, spec.Mounts)
+			}
+		})
 	}
 }

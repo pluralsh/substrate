@@ -76,6 +76,13 @@ func (s *ServiceImpl) CreateActorTemplate(ctx context.Context, inTemplate *ateap
 	if _, err := resolveSnapshotLocation(s.gates, s.clusterSnapshotLocation, outTemplate); err != nil {
 		return nil, err
 	}
+	if s.disablePrivilegedActors {
+		for _, c := range outTemplate.GetContainers() {
+			if c.GetSecurityContext().GetPrivileged() {
+				return nil, apierror.FailedPrecondition("container %q is privileged, but this cluster disables privileged actors (ate-api-server --disable-privileged-actors)", c.GetName())
+			}
+		}
+	}
 
 	return s.store.CreateActorTemplate(ctx, outTemplate)
 }

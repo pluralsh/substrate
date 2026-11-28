@@ -92,6 +92,10 @@ type WorkerPoolReconciler struct {
 	// PreviewGates are the names of the controller's enabled preview gates,
 	// propagated to worker pods.
 	PreviewGates []string
+
+	// DisablePrivilegedActors is --disable-privileged-actors: no worker gets
+	// --allow-privileged-actors, whatever its pool sets.
+	DisablePrivilegedActors bool
 	// Recorder emits a Normal event each time a pool's SandboxConfig
 	// changes, and a Warning event when a class stops resolving.
 	Recorder events.EventRecorder
@@ -333,6 +337,10 @@ func (r *WorkerPoolReconciler) applyDeployment(ctx context.Context, wp *atev1.Wo
 		if err := r.applyWorkerServiceAccount(ctx, wp.Namespace); err != nil {
 			return err
 		}
+	}
+	if r.DisablePrivilegedActors && allowsPrivilegedActors(wp) {
+		log.FromContext(ctx).Info("Ignoring sandboxClasses[].allowPrivilegedActors: ate-controller runs with --disable-privileged-actors")
+		wp = withoutPrivilegedActors(wp)
 	}
 	depAC := buildDeploymentApplyConfig(wp, workerOTelSettings{
 		Endpoint:             r.OTelEndpoint,

@@ -16,6 +16,7 @@ package ocispec
 
 import (
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -125,18 +126,12 @@ func ShapeMicroVM(spec *specs.Spec, o MicroVMOptions) error {
 // shapePrivileged finishes the spec of a privileged guest container, the
 // equivalent of a privileged container under containerd inside the VM: no
 // masked or read-only paths, read-write /sys, a read-write cgroup2 mount, and
-// every guest device. Capabilities already hold the full set (atelet sets them
-// with Privileged). The sysctls ShapeMicroVM sets for unprivileged containers
-// are left out: a privileged container can set them itself, and a container
-// engine inside expects the kernel defaults.
+// every guest device, with tun, fuse and kmsg nodes. Capabilities already hold
+// the full set (atelet sets them with Privileged). The sysctls ShapeMicroVM
+// sets for unprivileged containers are left out: a privileged container can
+// set them itself, and a container engine inside expects the kernel defaults.
 func shapePrivileged(spec *specs.Spec) {
-	for i := range spec.Mounts {
-		m := &spec.Mounts[i]
-		if m.Destination == "/sys" && m.Type == "sysfs" {
-			m.Options = slices.DeleteFunc(slices.Clone(m.Options), func(o string) bool { return o == "ro" })
-			m.Options = append(m.Options, "rw")
-		}
-	}
+	makeSysfsWritable(spec)
 	spec.Mounts = append(spec.Mounts, specs.Mount{
 		Destination: "/sys/fs/cgroup",
 		Type:        "cgroup2",
@@ -150,6 +145,19 @@ func shapePrivileged(spec *specs.Spec) {
 	// (/dev/null, /dev/net/tun, ...), so allow every guest device.
 	resources.Devices = []specs.LinuxDeviceCgroup{{Allow: true, Access: "rwm"}}
 	spec.Linux.Resources = resources
+	// The agent creates only the OCI default nodes in the container's /dev.
+	// Container engines and kubelet expect these too; they exist only in the
+	// guest kernel, so they give the actor no host device.
+	spec.Linux.Devices = append(spec.Linux.Devices, privilegedGuestDevices...)
+}
+
+// privilegedGuestDevices are the device nodes a privileged guest container
+// gets beyond the OCI defaults: tun for container and VPN networking, fuse
+// for fuse-overlayfs and FUSE file systems, and kmsg, which kubelet reads.
+var privilegedGuestDevices = []specs.LinuxDevice{
+	{Path: "/dev/net/tun", Type: "c", Major: 10, Minor: 200, FileMode: new(os.FileMode(0o666))},
+	{Path: "/dev/fuse", Type: "c", Major: 10, Minor: 229, FileMode: new(os.FileMode(0o666))},
+	{Path: "/dev/kmsg", Type: "c", Major: 1, Minor: 11, FileMode: new(os.FileMode(0o644))},
 }
 
 // mergeKataResources fills in the kata defaults that the caller's spec leaves
