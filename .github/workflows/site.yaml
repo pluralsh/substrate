@@ -110,7 +110,7 @@ jobs:
       with:
         path: site/public
   deploy:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.repository == 'agent-substrate/substrate'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
