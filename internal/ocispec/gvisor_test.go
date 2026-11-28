@@ -16,6 +16,7 @@ package ocispec
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -125,5 +126,30 @@ func TestShapeGVisor_SystemMounts(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A privileged container gets a read-write /sys and cgroup hierarchy; shaping
+// twice adds no second cgroup mount.
+func TestShapeGVisor_Privileged(t *testing.T) {
+	spec := Build(Options{Container: &ateworkerpb.Container{ContainerSpec: &ateworkerpb.ContainerSpec{Args: []string{"/app"}, Privileged: true}}})
+	o := GVisorOptions{ActorUID: "uid-a", ContainerName: "app", Privileged: true}
+	ShapeGVisor(spec, o)
+	ShapeGVisor(spec, o)
+	for _, want := range []specs.Mount{
+		{Destination: "/sys", Type: "sysfs", Source: "sysfs", Options: []string{"nosuid", "noexec", "nodev", "rw"}},
+		{Destination: "/sys/fs/cgroup", Type: "cgroup", Source: "cgroup", Options: []string{"nosuid", "noexec", "nodev", "rw"}},
+	} {
+		if got := mountFor(t, spec, want.Destination); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s =\n%+v\nwant\n%+v", want.Destination, got, want)
+		}
+	}
+
+	unprivileged := Build(Options{Container: &ateworkerpb.Container{ContainerSpec: &ateworkerpb.ContainerSpec{Args: []string{"/app"}}}})
+	ShapeGVisor(unprivileged, GVisorOptions{ActorUID: "uid-a", ContainerName: "app"})
+	for _, m := range unprivileged.Mounts {
+		if m.Destination == "/sys/fs/cgroup" || (m.Destination == "/sys" && !slices.Contains(m.Options, "ro")) {
+			t.Errorf("unprivileged container got %+v", m)
+		}
 	}
 }

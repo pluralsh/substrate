@@ -120,6 +120,17 @@ func systemMounts() []specs.Mount {
 	}
 }
 
+// makeSysfsWritable mounts a privileged container's /sys read-write.
+func makeSysfsWritable(spec *specs.Spec) {
+	for i := range spec.Mounts {
+		m := &spec.Mounts[i]
+		if m.Destination == "/sys" && m.Type == "sysfs" {
+			m.Options = slices.DeleteFunc(slices.Clone(m.Options), func(o string) bool { return o == "ro" || o == "rw" })
+			m.Options = append(m.Options, "rw")
+		}
+	}
+}
+
 // Build returns a runtime-neutral OCI spec for an actor container.
 func Build(o Options) *specs.Spec {
 	container := o.Container

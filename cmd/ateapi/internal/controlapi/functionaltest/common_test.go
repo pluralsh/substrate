@@ -234,6 +234,7 @@ func setupTestWithOptions(t *testing.T, ns string, options testOptions) *testCon
 		testActorJWTIssuer,
 		actorJWTAuthorityPool,
 		testStorageLocation,
+		false,
 	)
 
 	// 5. Start REAL gRPC Server for ATE API

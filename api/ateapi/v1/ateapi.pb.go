@@ -3467,14 +3467,20 @@ type SecurityContext struct {
 	//
 	// +k8s:optional
 	Capabilities *Capabilities `protobuf:"bytes,1,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
-	// privileged runs the container with every Linux capability, unmasked and
-	// writable /proc and /sys, a writable cgroup2 hierarchy, and access to all
-	// devices of the sandbox, so that it can run a container engine such as
-	// dockerd. Only the microvm sandbox class honors it: the actor then owns a
-	// whole guest kernel, and the VM, not the in-guest container, is the
-	// isolation boundary. A worker runs privileged containers only when its
-	// WorkerPool sets sandboxClasses[].allowPrivilegedActors; every other worker
-	// fails the actor rather than run it unprivileged.
+	// privileged runs the container with every Linux capability, a writable
+	// /sys and cgroup hierarchy, and no masked paths, so that it can run a
+	// container engine such as dockerd, or Kubernetes in containers (kind, k3s).
+	// The sandbox, not the container inside it, stays the isolation boundary,
+	// and the privilege never reaches the node:
+	//
+	// * microvm: the actor owns a whole guest kernel. The container also gets
+	//   every guest device, including /dev/net/tun, /dev/fuse and /dev/kmsg.
+	// * gvisor: capabilities exist only in the Sentry, and runsc runs the
+	//   sandbox with raw and packet sockets enabled.
+	//
+	// A worker runs privileged containers only when its WorkerPool sets
+	// sandboxClasses[].allowPrivilegedActors; every other worker fails the actor
+	// rather than run it unprivileged.
 	//
 	// +k8s:optional
 	Privileged    bool `protobuf:"varint,2,opt,name=privileged,proto3" json:"privileged,omitempty"`

@@ -97,7 +97,8 @@ var (
 
 	workerSyncConcurrency = pflag.Int("worker-sync-concurrency", 2, "Number of concurrent worker goroutines reconciling worker pods into the Worker registry. Defaults to 2.")
 
-	dnsEgressPolicy = pflag.String("dns-egress-policy", "", "DNS egress policy enforcement mode propagated to worker pods (must be "+egresspolicy.DNSEgressPolicyEnforceInAtunnel+").")
+	disablePrivilegedActors = pflag.Bool("disable-privileged-actors", false, "Never let workers run privileged containers, whatever WorkerPool sandboxClasses[].allowPrivilegedActors says. Their actors fail with FailedPrecondition.")
+	dnsEgressPolicy         = pflag.String("dns-egress-policy", "", "DNS egress policy enforcement mode propagated to worker pods (must be "+egresspolicy.DNSEgressPolicyEnforceInAtunnel+").")
 )
 
 func init() {
@@ -266,6 +267,7 @@ func main() {
 		AteletServiceAccount:     *ateletServiceAccount,
 		RouterServiceAccount:     *routerServiceAccount,
 		DNSEgressPolicy:          *dnsEgressPolicy,
+		DisablePrivilegedActors:  *disablePrivilegedActors,
 		Recorder:                 mgr.GetEventRecorder("workerpool-controller"),
 		APIReader:                mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
