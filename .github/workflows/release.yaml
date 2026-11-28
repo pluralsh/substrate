@@ -17,10 +17,12 @@
 # kubectl-ate binaries attached. A maintainer edits and publishes it; see
 # docs/dev/releasing.md.
 #
-# Images are published only from agent-substrate/substrate, to
-# ghcr.io/agent-substrate/substrate. In any other repository (a fork) the
-# images job is skipped, because GitHub bills package storage to the fork's
-# owner, and the draft is created as before.
+# Images are published only from agent-substrate/substrate and the
+# pluralsh/substrate fork, each to ghcr.io/<repository>. In any other
+# repository (a fork) the images job is skipped, because GitHub bills package
+# storage to the fork's owner, and the draft is created as before.
+# pluralsh/substrate publishes images only: it creates no draft, because it
+# has no upstream release tags for the notes to start from.
 #
 # Run manually to publish images or draft a release for an existing tag.
 # A complete image set is left unchanged unless overwrite is set; an incomplete
@@ -54,7 +56,7 @@ concurrency:
 jobs:
   # The only job that writes to a registry.
   images:
-    if: github.repository == 'agent-substrate/substrate' && !inputs.dry_run_images
+    if: (github.repository == 'agent-substrate/substrate' || github.repository == 'pluralsh/substrate') && !inputs.dry_run_images
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -63,7 +65,7 @@ jobs:
     # Read by ate-setup publish release-images.
     env:
       VERSION: ${{ inputs.tag || github.ref_name }}
-      KO_DOCKER_REPO: ghcr.io/agent-substrate/substrate
+      KO_DOCKER_REPO: ghcr.io/${{ github.repository }}
       KO_DEFAULTPLATFORMS: linux/amd64,linux/arm64
       # inputs.overwrite is empty on a tag push; this makes the value explicit.
       ATE_PUBLISH_OVERWRITE: ${{ inputs.overwrite == true }}
@@ -153,8 +155,8 @@ jobs:
     # Runs after images succeeded, or when images was skipped (any repository
     # other than agent-substrate/substrate). If images failed, no draft is
     # created, so a release cannot be published without its images. Skipped
-    # in a dry run.
-    if: ${{ !cancelled() && !inputs.dry_run_images && (needs.images.result == 'success' || needs.images.result == 'skipped') }}
+    # in a dry run and in pluralsh/substrate.
+    if: ${{ !cancelled() && !inputs.dry_run_images && github.repository != 'pluralsh/substrate' && (needs.images.result == 'success' || needs.images.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Creating a release needs contents: write.
