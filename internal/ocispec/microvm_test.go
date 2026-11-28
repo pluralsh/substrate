@@ -334,6 +334,13 @@ func TestShapeMicroVM_Privileged(t *testing.T) {
 	if spec.Linux.Resources.CPU == nil || spec.Linux.Resources.CPU.Shares == nil {
 		t.Errorf("kata's default CPU shares are missing: %+v", spec.Linux.Resources.CPU)
 	}
+	var paths []string
+	for _, d := range spec.Linux.Devices {
+		paths = append(paths, d.Path)
+	}
+	if diff := cmp.Diff([]string{"/dev/net/tun", "/dev/fuse", "/dev/kmsg"}, paths); diff != "" {
+		t.Errorf("device nodes mismatch (-want +got):\n%s", diff)
+	}
 }
 
 func TestShapeMicroVM_UnprivilegedKeepsHardening(t *testing.T) {
@@ -349,5 +356,8 @@ func TestShapeMicroVM_UnprivilegedKeepsHardening(t *testing.T) {
 	}
 	if slices.ContainsFunc(spec.Linux.Resources.Devices, func(d specs.LinuxDeviceCgroup) bool { return d.Allow && d.Major == nil && d.Type == "" }) {
 		t.Errorf("unprivileged container may use every device: %v", spec.Linux.Resources.Devices)
+	}
+	if len(spec.Linux.Devices) != 0 {
+		t.Errorf("unprivileged container got device nodes: %v", spec.Linux.Devices)
 	}
 }

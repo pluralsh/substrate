@@ -50,6 +50,17 @@ type runsc struct {
 	flags *flagStore
 	// enableCoreTags enables Linux core scheduling tags (--enable-core-tags).
 	enableCoreTags bool
+	// allowPrivileged is the worker's --allow-privileged-actors.
+	allowPrivileged bool
+}
+
+// privileged reports whether the sandbox runs a privileged container the
+// worker allows. Only the commands that boot the sandbox (create and restore)
+// know the containers, and only they read RunscPrivilegedFlags.
+func (r *runsc) privileged() bool {
+	return r.allowPrivileged && slices.ContainsFunc(r.containers, func(c *ateworkerpb.Container) bool {
+		return c.GetContainerSpec().GetPrivileged()
+	})
 }
 
 // buildArgs constructs the runsc argument vector for command, appending
@@ -66,6 +77,9 @@ func (r *runsc) buildArgs(command, containerName string, extraArgs ...string) []
 	args = append(args, globalFlags...)
 	if r.enableCoreTags {
 		args = append(args, "--enable-core-tags")
+	}
+	if r.privileged() {
+		args = append(args, ocispec.RunscPrivilegedFlags...)
 	}
 	args = append(args, "-root", runscStateDir(r.actorDirs))
 	args = append(args, command)
@@ -104,6 +118,7 @@ func noRootContainerArgs(containerName string) []string {
 func (r *runsc) writeSpec(containerName string) error {
 	bundlePath := ociBundlePath(r.actorDirs, containerName)
 	var spec *specs.Spec
+	privileged := false
 	if containerName == ocispec.SandboxID {
 		// atelet makes only the application containers' bundles.
 		if err := os.MkdirAll(bundlePath, 0o700); err != nil {
@@ -115,10 +130,9 @@ func (r *runsc) writeSpec(containerName string) error {
 		if i < 0 {
 			return fmt.Errorf("container %q is not in the workload spec", containerName)
 		}
-		if r.containers[i].GetContainerSpec().GetPrivileged() {
-			// The privileged shape relies on a VM boundary; gVisor shares the
-			// host kernel through runsc, so it never runs one.
-			return status.Errorf(codes.FailedPrecondition, "container %q is privileged; only microvm workers run privileged containers", containerName)
+		privileged = r.containers[i].GetContainerSpec().GetPrivileged()
+		if privileged && !r.allowPrivileged {
+			return status.Errorf(codes.FailedPrecondition, "container %q is privileged, but this worker does not allow privileged actors (WorkerPool sandboxClasses[].allowPrivilegedActors)", containerName)
 		}
 		spec = ocispec.Build(ocispec.Options{ActorUID: r.actorUID, ActorDirs: r.actorDirs, Container: r.containers[i]})
 	}
@@ -128,6 +142,7 @@ func (r *runsc) writeSpec(containerName string) error {
 		ContainerName:  containerName,
 		DurableVolumes: r.durableVolumes,
 		Size:           r.size,
+		Privileged:     privileged,
 	})
 	return ocispec.Save(bundlePath, spec)
 }

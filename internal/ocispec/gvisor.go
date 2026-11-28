@@ -42,7 +42,20 @@ type GVisorOptions struct {
 	// applies it; a microVM container's limits come from its own declared
 	// resources (see sizing).
 	Size sizing.SandboxSize
+	// Privileged gives the container a read-write /sys and a read-write
+	// cgroup hierarchy, so it can run a container engine. The Sentry grants
+	// the full capability set (atelet sets it with Privileged) inside the
+	// sandbox only. The caller must check that the worker allows privileged
+	// actors and run runsc with RunscPrivilegedFlags.
+	Privileged bool
 }
+
+// RunscPrivilegedFlags are the runsc flags a sandbox with a privileged
+// container needs: a container engine's networking uses raw sockets, and
+// dockerd v28 and later writes ARP and NA packets on AF_PACKET sockets when it
+// brings up an interface.
+// https://gvisor.dev/docs/tutorials/docker-in-gvisor/
+var RunscPrivilegedFlags = []string{"--net-raw", "--allow-packet-socket-write"}
 
 // GVisorCgroupLeaf names an actor container's cgroup relative to the pod scope.
 func GVisorCgroupLeaf(actorUID, containerName string) string {
@@ -51,7 +64,9 @@ func GVisorCgroupLeaf(actorUID, containerName string) string {
 
 // ShapeGVisor adds runsc CRI annotations, durable-dir mount hints, and
 // per-container cgroups to the spec, caps /tmp at half the memory limit, and
-// drops mounts and mount options runsc supplies or ignores. It is idempotent.
+// drops mounts and mount options runsc supplies or ignores. A privileged
+// container also gets a read-write /sys and cgroup hierarchy. It is
+// idempotent.
 func ShapeGVisor(spec *specs.Spec, o GVisorOptions) {
 	if spec.Annotations == nil {
 		spec.Annotations = make(map[string]string)
@@ -81,6 +96,17 @@ func ShapeGVisor(spec *specs.Spec, o GVisorOptions) {
 	for i := range spec.Mounts {
 		spec.Mounts[i].Options = slices.DeleteFunc(slices.Clone(spec.Mounts[i].Options), func(opt string) bool {
 			return opt == "strictatime"
+		})
+	}
+	// Docker's default cgroup mount, read-write as for a privileged container.
+	// runsc serves it from the Sentry's own cgroupfs, never the host's.
+	if o.Privileged && !slices.ContainsFunc(spec.Mounts, func(m specs.Mount) bool { return m.Destination == "/sys/fs/cgroup" }) {
+		makeSysfsWritable(spec)
+		spec.Mounts = append(spec.Mounts, specs.Mount{
+			Destination: "/sys/fs/cgroup",
+			Type:        "cgroup",
+			Source:      "cgroup",
+			Options:     []string{"nosuid", "noexec", "nodev", "rw"},
 		})
 	}
 	// runsc's tmpfs defaults to half of the node's memory. Cap /tmp at half the

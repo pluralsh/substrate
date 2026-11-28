@@ -358,9 +358,9 @@ message ContainerSpec {
   string cwd = 6;
 
   // privileged is the template's securityContext.privileged. capabilities
-  // then hold the full set. Only a microvm worker started with
-  // --allow-privileged-actors accepts it; it shapes the guest container
-  // without the default hardening (see ocispec.ShapeMicroVM).
+  // then hold the full set. Only a worker started with
+  // --allow-privileged-actors accepts it (see ocispec.ShapeMicroVM and
+  // ocispec.ShapeGVisor).
   bool privileged = 7;
 }
 // ProcessUser is a resolved process identity.

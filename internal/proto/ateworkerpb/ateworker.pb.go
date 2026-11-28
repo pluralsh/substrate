@@ -877,9 +877,9 @@ type ContainerSpec struct {
 	// cwd is the process working directory, the image's WORKDIR. Empty is "/".
 	Cwd string `protobuf:"bytes,6,opt,name=cwd,proto3" json:"cwd,omitempty"`
 	// privileged is the template's securityContext.privileged. capabilities
-	// then hold the full set. Only a microvm worker started with
-	// --allow-privileged-actors accepts it; it shapes the guest container
-	// without the default hardening (see ocispec.ShapeMicroVM).
+	// then hold the full set. Only a worker started with
+	// --allow-privileged-actors accepts it (see ocispec.ShapeMicroVM and
+	// ocispec.ShapeGVisor).
 	Privileged    bool `protobuf:"varint,7,opt,name=privileged,proto3" json:"privileged,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

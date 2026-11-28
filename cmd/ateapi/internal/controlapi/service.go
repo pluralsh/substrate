@@ -73,6 +73,9 @@ type VolumePluginRegistry interface {
 //
 // snapshotLocation is ate-api-server's cluster-wide --snapshot-location; see
 // resolveSnapshotLocation.
+//
+// disablePrivilegedActors is ate-api-server's --disable-privileged-actors: new
+// ActorTemplates with a privileged container are rejected.
 func NewRPCService(
 	persistence store.Interface,
 	workerCache *workercache.Cache,
@@ -86,9 +89,11 @@ func NewRPCService(
 	actorJWTIssuer string,
 	actorIDJWTPool localjwtauthority.Pool,
 	snapshotLocation string,
+	disablePrivilegedActors bool,
 ) *RPCService {
 	impl := newServiceImpl(persistence, storageClassLister)
 	impl.clusterSnapshotLocation = snapshotLocation
+	impl.disablePrivilegedActors = disablePrivilegedActors
 	s := &RPCService{
 		impl:                  impl,
 		persistence:           persistence,
@@ -180,6 +185,9 @@ type ServiceImpl struct {
 	// clusterSnapshotLocation is ate-api-server's --snapshot-location; see
 	// resolveSnapshotLocation.
 	clusterSnapshotLocation string
+
+	// disablePrivilegedActors is ate-api-server's --disable-privileged-actors.
+	disablePrivilegedActors bool
 }
 
 var _ store.Interface = (*ServiceImpl)(nil)

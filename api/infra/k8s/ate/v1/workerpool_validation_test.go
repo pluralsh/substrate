@@ -127,12 +127,11 @@ func TestWorkerPoolValidation(t *testing.T) {
 		},
 		wantErr: false,
 	}, {
-		name: "gvisor pool cannot allow privileged actors",
+		name: "gvisor pool allows privileged actors",
 		mutate: func(wp *WorkerPool) {
 			wp.Spec.SandboxClasses = []WorkerPoolSandboxClass{{Name: SandboxClassGvisor, AllowPrivilegedActors: ptr.To(true)}}
 		},
-		wantErr: true,
-		errMsg:  "allowPrivilegedActors requires the microvm sandbox class",
+		wantErr: false,
 	}, {
 		name: "sandboxClass with configRef",
 		mutate: func(wp *WorkerPool) {
