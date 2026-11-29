@@ -88,20 +88,14 @@ func ShapeMicroVM(spec *specs.Spec, o MicroVMOptions) error {
 			}
 		}
 	}
-	if o.Privileged {
-		shapePrivileged(spec)
-		return nil
-	}
-	// Mask each directory with a read-only tmpfs, as runc's maskDir does.
-	// https://github.com/opencontainers/runc/blob/7d36b05953ebb377900a0a565d8b0754e464be0b/libcontainer/rootfs_linux.go#L1338-L1350
-	for _, dir := range guestMaskedDirPaths(runtime.GOARCH) {
-		spec.Mounts = append(spec.Mounts, specs.Mount{Destination: dir, Type: "tmpfs", Source: "tmpfs", Options: []string{"ro", "nr_blocks=1", "nr_inodes=1"}})
-	}
-
 	if spec.Linux == nil {
 		spec.Linux = &specs.Linux{}
 	}
-	// gVisor has no privileged-port limit, and runsc ignores this key.
+	// gVisor has no privileged-port limit, and runsc ignores this key. Privileged
+	// containers get it too: they still run their processes as the image's
+	// user, which binds its ports without CAP_NET_BIND_SERVICE. Both sysctls are
+	// per network namespace, so containers an engine starts inside keep the
+	// kernel defaults.
 	if spec.Linux.Sysctl == nil {
 		spec.Linux.Sysctl = map[string]string{}
 	}
@@ -113,6 +107,16 @@ func ShapeMicroVM(spec *specs.Spec, o MicroVMOptions) error {
 	if _, ok := spec.Linux.Sysctl["net.ipv4.ping_group_range"]; !ok {
 		spec.Linux.Sysctl["net.ipv4.ping_group_range"] = "0 2147483647"
 	}
+	if o.Privileged {
+		shapePrivileged(spec)
+		return nil
+	}
+	// Mask each directory with a read-only tmpfs, as runc's maskDir does.
+	// https://github.com/opencontainers/runc/blob/7d36b05953ebb377900a0a565d8b0754e464be0b/libcontainer/rootfs_linux.go#L1338-L1350
+	for _, dir := range guestMaskedDirPaths(runtime.GOARCH) {
+		spec.Mounts = append(spec.Mounts, specs.Mount{Destination: dir, Type: "tmpfs", Source: "tmpfs", Options: []string{"ro", "nr_blocks=1", "nr_inodes=1"}})
+	}
+
 	// gVisor needs neither list: its procfs and sysfs leave out the masked
 	// files and keep most of /proc/sys read-only.
 	spec.Linux.MaskedPaths = guestMaskedFilePaths()
@@ -127,9 +131,7 @@ func ShapeMicroVM(spec *specs.Spec, o MicroVMOptions) error {
 // equivalent of a privileged container under containerd inside the VM: no
 // masked or read-only paths, read-write /sys, a read-write cgroup2 mount, and
 // every guest device, with tun, fuse and kmsg nodes. Capabilities already hold
-// the full set (atelet sets them with Privileged). The sysctls ShapeMicroVM
-// sets for unprivileged containers are left out: a privileged container can
-// set them itself, and a container engine inside expects the kernel defaults.
+// the full set (atelet sets them with Privileged).
 func shapePrivileged(spec *specs.Spec) {
 	makeSysfsWritable(spec)
 	spec.Mounts = append(spec.Mounts, specs.Mount{
