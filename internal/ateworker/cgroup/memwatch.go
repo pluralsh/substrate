@@ -61,12 +61,13 @@ type stallSample struct {
 // memoryStallWindow and hitting its own memory.high, or when over the limit by
 // more than 1/16 of it or memoryOvershootMax at all.
 //
-// fixed is memory the cgroup allocates up front and can't grow past, such as a
-// microVM's guest RAM, which a busy guest keeps whole with its own page cache.
-// It is left out of "within 1/16 of the limit": what's judged is the rest
-// against what the limit leaves it, so reclaiming the cgroup's page cache with
-// the guest full isn't taken for being stuck. The guest's kernel enforces the
-// guest's own ceiling.
+// fixed is shmem the cgroup can't grow past, such as a microVM's guest RAM,
+// which a busy guest keeps whole with its own page cache. It is left out of
+// "within 1/16 of the limit": what's judged is the rest of used, everything
+// but the shmem fixed covers, against what the limit leaves besides fixed, so
+// reclaiming the cgroup's page cache with the guest full isn't taken for being
+// stuck, while the VMM's own memory counts before the guest has touched all of
+// its RAM. The guest's kernel enforces the guest's own ceiling.
 //
 // Stalls rather than memory.current over the limit, because reclaim keeps
 // pulling a throttled cgroup back under memory.high between allocations, and
@@ -87,15 +88,15 @@ func (w *MemoryWatch) Check(dir string, limit, fixed uint64, now time.Time) (boo
 	}
 	// page cache aside, e.g. a snapshot write's dirty pages, which reclaim
 	// can't drop until they're written back
-	used, err := memoryUsed(dir)
+	used, shmem, err := memoryUsed(dir)
 	if err != nil {
 		return false, current, err
 	}
 	if used > limit+min(limit/16, memoryOvershootMax) {
 		return true, current, nil
 	}
-	fixed = min(fixed, used, limit)
-	if rest := limit - fixed; used-fixed < rest-rest/16 {
+	fixed = min(fixed, limit)
+	if rest := limit - fixed; used-min(fixed, shmem) < rest-rest/16 {
 		w.samples = w.samples[:0]
 		return false, current, nil
 	}
@@ -131,16 +132,23 @@ func memoryCurrent(dir string) (uint64, error) {
 	return strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
 }
 
-// memoryUsed is what the cgroup holds besides page cache, from one
-// memory.stat read. memory.stat splits charged memory into anon, file, kernel
-// and sock, where file is page cache plus shmem (memfd-backed memory such as a
-// gVisor sentry's or a microVM guest's), so this is anon + shmem + kernel +
-// sock. The kernel only flushes memory.stat past a threshold of updates, so it
-// can trail memory.current, and mixing the two could count fresh page cache as
-// used.
+// memoryUsed is what the cgroup holds besides page cache, and the shmem part
+// of it, from one memory.stat read. memory.stat splits charged memory into
+// anon, file, kernel and sock, where file is page cache plus shmem
+// (memfd-backed memory such as a gVisor sentry's or a microVM guest's), so this
+// is anon + shmem + kernel + sock. The kernel only flushes memory.stat past a
+// threshold of updates, so it can trail memory.current, and mixing the two
+// could count fresh page cache as used.
 // https://github.com/torvalds/linux/blob/v7.0/mm/memcontrol.c#L561-L564
-func memoryUsed(dir string) (uint64, error) {
-	return sumMemoryStat(dir, memoryUsedStats...)
+func memoryUsed(dir string) (used, shmem uint64, err error) {
+	stats, err := readMemoryStat(dir, memoryUsedStats...)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, v := range stats {
+		used += v
+	}
+	return used, stats["shmem"], nil
 }
 
 // memoryUsedStats are the memory.stat keys memoryUsed sums
@@ -149,13 +157,26 @@ var memoryUsedStats = []string{"anon", "shmem", "kernel", "sock"}
 // sumMemoryStat sums keys from one read of dir's memory.stat, which must have
 // anon.
 func sumMemoryStat(dir string, keys ...string) (uint64, error) {
-	path := filepath.Join(dir, "memory.stat")
-	b, err := os.ReadFile(path)
+	stats, err := readMemoryStat(dir, keys...)
 	if err != nil {
 		return 0, err
 	}
 	var sum uint64
-	var anon bool
+	for _, v := range stats {
+		sum += v
+	}
+	return sum, nil
+}
+
+// readMemoryStat reads keys from one read of dir's memory.stat, which must
+// have anon.
+func readMemoryStat(dir string, keys ...string) (map[string]uint64, error) {
+	path := filepath.Join(dir, "memory.stat")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	stats := make(map[string]uint64, len(keys))
 	for line := range bytes.Lines(b) {
 		f := bytes.Fields(line)
 		if len(f) != 2 || !slices.Contains(keys, string(f[0])) {
@@ -163,15 +184,14 @@ func sumMemoryStat(dir string, keys ...string) (uint64, error) {
 		}
 		v, err := strconv.ParseUint(string(f[1]), 10, 64)
 		if err != nil {
-			return 0, fmt.Errorf("parsing %s in %q: %w", f[0], path, err)
+			return nil, fmt.Errorf("parsing %s in %q: %w", f[0], path, err)
 		}
-		sum += v
-		anon = anon || string(f[0]) == "anon"
+		stats[string(f[0])] = v
 	}
-	if !anon {
-		return 0, fmt.Errorf("no anon in %q", path)
+	if _, ok := stats["anon"]; !ok {
+		return nil, fmt.Errorf("no anon in %q", path)
 	}
-	return sum, nil
+	return stats, nil
 }
 
 // memoryStall is memory.pressure's some total: microseconds during which at
