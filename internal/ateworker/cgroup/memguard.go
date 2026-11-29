@@ -40,6 +40,7 @@ const MemoryGuardInterval = 250 * time.Millisecond
 // memory.high. It does nothing until Resume arms it with the limit.
 type MemoryGuard struct {
 	limit  atomic.Uint64
+	fixed  atomic.Uint64
 	killed atomic.Bool
 	// mu is held while a check or a kill runs, and guards watch
 	mu    sync.Mutex
@@ -66,7 +67,7 @@ func (g *MemoryGuard) Check(ctx context.Context, root, name string) (Kill, bool)
 		g.mu.Unlock()
 		return Kill{}, false
 	}
-	over, current, err := g.watch.Check(filepath.Join(root, name), limit, time.Now())
+	over, current, err := g.watch.Check(filepath.Join(root, name), limit, g.fixed.Load(), time.Now())
 	if err != nil || !over {
 		// a read fails when the cgroup is going away
 		g.mu.Unlock()
@@ -94,6 +95,12 @@ func (g *MemoryGuard) Pause() uint64 {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.limit.Swap(0)
+}
+
+// SetFixed sets the memory the cgroup allocates up front and can't grow past,
+// such as a microVM's guest RAM (see MemoryWatch.Check). It outlasts Pause.
+func (g *MemoryGuard) SetFixed(bytes uint64) {
+	g.fixed.Store(bytes)
 }
 
 // Resume arms the guard for limit, from a fresh window. A limit of 0 leaves it

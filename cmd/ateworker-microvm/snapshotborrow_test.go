@@ -33,8 +33,8 @@ func TestUnbookedMemory(t *testing.T) {
 		"a": {memoryBytes: 1 << 30},
 		"b": {memoryBytes: 512 << 20},
 	}}
-	// 4MiB each, plus 8MiB per GiB
-	want := int64(limit - memoryReservedBytes - (1<<30 + 4<<20 + 8<<20) - (512<<20 + 4<<20 + 4<<20))
+	// 4MiB each, plus 72MiB per GiB
+	want := int64(limit - memoryReservedBytes - (1<<30 + 4<<20 + 72<<20) - (512<<20 + 4<<20 + 36<<20))
 	if got := s.unbookedMemory(limit); got != want {
 		t.Errorf("unbookedMemory() = %d, want %d", got, want)
 	}
