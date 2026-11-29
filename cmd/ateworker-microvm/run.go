@@ -145,8 +145,11 @@ const kataAgentPath = "/usr/bin/kata-agent"
 // actorOverhead is what an actor costs outside its guest, in the same worker
 // pod cgroup, which the control plane books with every actor: cloud-hypervisor
 // and virtiofsd, and the host page tables for guest RAM, KVM's EPT and the
-// memfd's xarray.
-var actorOverhead = &ateletpb.RuntimeOverhead{MemoryBytes: 4 << 20, MemoryBytesPerGib: 8 << 20}
+// memfd's xarray (8MiB per GiB), plus room for the host page cache of the
+// guest's virtio-fs I/O (a sixteenth). A busy guest keeps its RAM full of its
+// own page cache, so without that room every write through virtiofsd reclaims
+// at memory.high.
+var actorOverhead = &ateletpb.RuntimeOverhead{MemoryBytes: 4 << 20, MemoryBytesPerGib: 8<<20 + 64<<20}
 
 // memoryReservedBytes is how much of the worker pod's memory limit we keep from
 // actors: the worker process itself, and the page cache of snapshot writes in
@@ -616,6 +619,7 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 	if err := s.tunnel.ActivateIngress(p.attribution(), s.sandboxDialer(p.actorUID)); err != nil {
 		return err
 	}
+	ra.memory.SetFixed(uint64(memMiB) << 20)
 	ra.memory.Resume(uint64(s.leafMemoryHigh(p.size.MemoryBytes)))
 	s.setRunningVM(actorUID, ra)
 	go s.watchVM(p.attribution(), p.actorDirs, ra)

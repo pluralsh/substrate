@@ -61,13 +61,20 @@ type stallSample struct {
 // memoryStallWindow and hitting its own memory.high, or when over the limit by
 // more than 1/16 of it or memoryOvershootMax at all.
 //
+// fixed is memory the cgroup allocates up front and can't grow past, such as a
+// microVM's guest RAM, which a busy guest keeps whole with its own page cache.
+// It is left out of "within 1/16 of the limit": what's judged is the rest
+// against what the limit leaves it, so reclaiming the cgroup's page cache with
+// the guest full isn't taken for being stuck. The guest's kernel enforces the
+// guest's own ceiling.
+//
 // Stalls rather than memory.current over the limit, because reclaim keeps
 // pulling a throttled cgroup back under memory.high between allocations, and
 // at only a little over it a cgroup stalls about half the time. "some" rather
 // than "full", because busy threads alongside a throttled one hide a full
 // stall. Its own memory.high events, so stalls from node-wide reclaim don't
 // count.
-func (w *MemoryWatch) Check(dir string, limit uint64, now time.Time) (bool, uint64, error) {
+func (w *MemoryWatch) Check(dir string, limit, fixed uint64, now time.Time) (bool, uint64, error) {
 	current, err := memoryCurrent(dir)
 	if err != nil {
 		return false, 0, err
@@ -87,7 +94,8 @@ func (w *MemoryWatch) Check(dir string, limit uint64, now time.Time) (bool, uint
 	if used > limit+min(limit/16, memoryOvershootMax) {
 		return true, current, nil
 	}
-	if used < limit-limit/16 {
+	fixed = min(fixed, used, limit)
+	if rest := limit - fixed; used-fixed < rest-rest/16 {
 		w.samples = w.samples[:0]
 		return false, current, nil
 	}

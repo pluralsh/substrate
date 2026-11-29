@@ -26,6 +26,7 @@ package ch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -99,6 +100,25 @@ func (c *Client) State(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return info.State, nil
+}
+
+// GuestMemoryBytes returns the guest RAM the VM was created or restored with,
+// as reported by vm.info.
+func (c *Client) GuestMemoryBytes(ctx context.Context) (uint64, error) {
+	var info struct {
+		Config struct {
+			Memory struct {
+				Size uint64 `json:"size"`
+			} `json:"memory"`
+		} `json:"config"`
+	}
+	if err := c.api.getJSON(ctx, "/api/v1/vm.info", &info); err != nil {
+		return 0, err
+	}
+	if info.Config.Memory.Size == 0 {
+		return 0, errors.New("vm.info reports no guest memory size")
+	}
+	return info.Config.Memory.Size, nil
 }
 
 // Pause pauses the running guest (quiescing it before snapshot). Idempotent:
