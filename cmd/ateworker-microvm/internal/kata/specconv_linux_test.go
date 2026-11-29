@@ -17,6 +17,7 @@
 package kata
 
 import (
+	"os"
 	"slices"
 	"testing"
 
@@ -192,5 +193,17 @@ func TestSpecToAgentPB_ForwardsCwd(t *testing.T) {
 	got := SpecToAgentPB(&specs.Spec{Process: &specs.Process{Cwd: "/work"}})
 	if got.GetProcess().GetCwd() != "/work" {
 		t.Fatalf("Process.Cwd = %q, want /work", got.GetProcess().GetCwd())
+	}
+}
+
+// The agent creates a container's device nodes only from Linux.Devices.
+func TestSpecToAgentPB_ForwardsDevices(t *testing.T) {
+	mode := os.FileMode(0o666)
+	got := SpecToAgentPB(&specs.Spec{Linux: &specs.Linux{Devices: []specs.LinuxDevice{
+		{Path: "/dev/net/tun", Type: "c", Major: 10, Minor: 200, FileMode: &mode},
+	}}})
+	d := got.GetLinux().GetDevices()
+	if len(d) != 1 || d[0].Path != "/dev/net/tun" || d[0].Type != "c" || d[0].Major != 10 || d[0].Minor != 200 || d[0].FileMode != 0o666 {
+		t.Fatalf("Linux.Devices = %v, want /dev/net/tun c 10:200 0666", d)
 	}
 }

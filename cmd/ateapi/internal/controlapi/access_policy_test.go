@@ -48,7 +48,7 @@ func TestAccessPolicy_GlobalAndAtespaceGovernance(t *testing.T) {
 	}
 	persistence.SetPolicyManager(policyManager)
 
-	svc := NewRPCService(persistence, nil, nil, nil, nil, nil, "", nil, nil, "", nil, "")
+	svc := NewRPCService(persistence, nil, nil, nil, nil, nil, "", nil, nil, "", nil, "", false)
 	interceptor := authz.UnaryServerInterceptor(authorizer)
 
 	userCtx := func(id string) context.Context {

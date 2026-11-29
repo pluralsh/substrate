@@ -48,6 +48,8 @@ import (
 	"go.ate.dev/substrate/internal/sizing"
 	"go.ate.dev/substrate/internal/wakeupprobe"
 	"golang.org/x/sys/unix"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // runningActor holds the live state for one actor's micro-VM. ateworker owns the
@@ -143,8 +145,11 @@ const kataAgentPath = "/usr/bin/kata-agent"
 // actorOverhead is what an actor costs outside its guest, in the same worker
 // pod cgroup, which the control plane books with every actor: cloud-hypervisor
 // and virtiofsd, and the host page tables for guest RAM, KVM's EPT and the
-// memfd's xarray.
-var actorOverhead = &ateletpb.RuntimeOverhead{MemoryBytes: 4 << 20, MemoryBytesPerGib: 8 << 20}
+// memfd's xarray (8MiB per GiB), plus room for the host page cache of the
+// guest's virtio-fs I/O (a sixteenth). A busy guest keeps its RAM full of its
+// own page cache, so without that room every write through virtiofsd reclaims
+// at memory.high.
+var actorOverhead = &ateletpb.RuntimeOverhead{MemoryBytes: 4 << 20, MemoryBytesPerGib: 8<<20 + 64<<20}
 
 // memoryReservedBytes is how much of the worker pod's memory limit we keep from
 // actors: the worker process itself, and the page cache of snapshot writes in
@@ -614,6 +619,7 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 	if err := s.tunnel.ActivateIngress(p.attribution(), s.sandboxDialer(p.actorUID)); err != nil {
 		return err
 	}
+	ra.memory.SetFixed(uint64(memMiB) << 20)
 	ra.memory.Resume(uint64(s.leafMemoryHigh(p.size.MemoryBytes)))
 	s.setRunningVM(actorUID, ra)
 	go s.watchVM(p.attribution(), p.actorDirs, ra)
@@ -653,8 +659,12 @@ func (s *AteWorkerService) buildActorContainers(actorUID string, actorDirs *atew
 	for i, c := range containers {
 		cn := c.GetName()
 		bundle := ociBundlePath(actorDirs, cn)
+		privileged := c.GetContainerSpec().GetPrivileged()
+		if privileged && !s.allowPrivilegedActors {
+			return nil, status.Errorf(codes.FailedPrecondition, "container %q is privileged, but this worker does not allow privileged actors (WorkerPool sandboxClasses[].allowPrivilegedActors)", cn)
+		}
 		spec := ocispec.Build(ocispec.Options{ActorUID: actorUID, ActorDirs: actorDirs, Container: c})
-		if err := ocispec.ShapeMicroVM(spec, ocispec.MicroVMOptions{ActorDirs: actorDirs, ContainerName: cn}); err != nil {
+		if err := ocispec.ShapeMicroVM(spec, ocispec.MicroVMOptions{ActorDirs: actorDirs, ContainerName: cn, Privileged: privileged}); err != nil {
 			return nil, fmt.Errorf("while shaping the OCI spec for %q: %w", cn, err)
 		}
 		// Compose the bundle rootfs from the node's cached image layers (an

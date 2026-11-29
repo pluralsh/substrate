@@ -23,7 +23,7 @@ The `WorkerPool` defines the pool of physical "warm" compute capacity. It manage
 | :--- | :--- | :--- |
 | `replicas` | `int32` | **Required.** Number of physical standby pods to maintain in the cluster. |
 | `workerImage` | `string` | **Required.** The container image for the `ateworker` process (e.g. `ko://go.ate.dev/substrate/cmd/ateworker-gvisor`). |
-| `sandboxClasses` | `[]WorkerPoolSandboxClass` | **Required.** The sandbox runtime families the pool runs; exactly one entry today. Each entry has `name` (**required**, `gvisor` or `microvm`, immutable), which drives the worker pod shape (e.g. KVM device mounts, node placement), and `configRef.name` (optional), which names a cluster-scoped [`SandboxConfig`](#3-sandboxconfig-the-sandbox-itself) of the same class. Without `configRef`, the pool uses the class default (see [Class default](#class-default)). The controller records the result in `status.sandboxClasses`. The sandbox binaries an actor boots with come from the `SandboxConfig` the pool of its assigned worker resolved. |
+| `sandboxClasses` | `[]WorkerPoolSandboxClass` | **Required.** The sandbox runtime families the pool runs; exactly one entry today. Each entry has `name` (**required**, `gvisor` or `microvm`, immutable), which drives the worker pod shape (e.g. KVM device mounts, node placement), and `configRef.name` (optional), which names a cluster-scoped [`SandboxConfig`](#3-sandboxconfig-the-sandbox-itself) of the same class. Without `configRef`, the pool uses the class default (see [Class default](#class-default)). The controller records the result in `status.sandboxClasses`. The sandbox binaries an actor boots with come from the `SandboxConfig` the pool of its assigned worker resolved. `allowPrivilegedActors` (optional, default false) lets the pool's workers run [privileged containers](#privileged-containers-securitycontextprivileged). |
 | `template` | `WorkerPoolPodTemplate` | **Optional.** Metadata, scheduling, and resource settings for worker workloads. |
 
 #### `WorkerPoolPodTemplate` (`spec.template`)
@@ -341,7 +341,7 @@ Each entry in `containers` describes one process to run in the actor's sandbox.
 | `env` | `[]EnvVar` | Optional. Literal `value` entries. |
 | `wakeupProbe` | `WakeupProbe` | Optional. HTTP wakeup probe — see [Container Wakeup Probe](#container-wakeup-probe-wakeupprobe). |
 | `volumeMounts` | `[]VolumeMount` | Optional. Mounts a `volumes` entry (e.g. `durableDir`) into this container. |
-| `securityContext` | `SecurityContext` | Optional. Security settings for the container process — see [Container Capabilities](#container-capabilities-securitycontextcapabilities). |
+| `securityContext` | `SecurityContext` | Optional. Security settings for the container process — see [Container Capabilities](#container-capabilities-securitycontextcapabilities) and [Privileged containers](#privileged-containers-securitycontextprivileged). |
 | `resources` | `ResourceRequirements` | Optional. Compute limits for this container (`limits.cpuMillicores` and `limits.memoryBytes`), enforced inside the actor's sandbox. See [Per-container limits](#per-container-limits). |
 
 `command` and `args` resolve against the container image's `ENTRYPOINT`/`CMD` the same way [Kubernetes Pod `command`/`args`](https://kubernetes.io/docs/tasks/inject-data-application/define-command-argument-container/) resolve against `ENTRYPOINT`/`CMD`. If the resolved argv is empty — the image sets neither `ENTRYPOINT` nor `CMD`, and the container sets neither `command` nor `args` — `Run`/`Restore` fails.
@@ -380,6 +380,19 @@ A container running as root has that set as its effective capabilities. A contai
 - **Image files owned by other users.** Image files keep the owner their image's layers record, as under containerd. A container running as its image's `USER` can use what the image gave that user, for example after `RUN chown -R app:app /app` and `USER app`. A container running as root, because its image sets no `USER` or `USER root`, has no `DAC_OVERRIDE` by default. On a file or directory another user owns, it gets only what the permission bits grant to others. Add `DAC_OVERRIDE` if it reads or writes such files.
 
 The sandbox — gVisor or microVM — remains the isolation boundary; capabilities constrain the workload *inside* it.
+
+### Privileged containers (`securityContext.privileged`)
+
+A container that sets `securityContext.privileged: true` runs with every Linux capability, a read-write `/sys`, a read-write cgroup hierarchy at `/sys/fs/cgroup` and no masked or read-only paths, like a privileged Kubernetes container. That is what a container engine (`dockerd`, `containerd`, Podman) or Kubernetes in containers (kind, k3s) needs inside the actor. `capabilities` must be unset next to it.
+
+The sandbox stays the isolation boundary, and the privilege never reaches the node:
+
+- **microVM.** The actor owns a whole guest kernel. The container may also use every guest device, and gets `/dev/net/tun`, `/dev/fuse` and `/dev/kmsg` nodes. It can drive the guest's virtio devices and agent channel directly.
+- **gVisor.** Capabilities exist only in the Sentry. The worker boots the sandbox with runsc's `--net-raw` and `--allow-packet-socket-write`, which [Docker in gVisor](https://gvisor.dev/docs/tutorials/docker-in-gvisor/) needs. The actor can then write arbitrary packets on its own interface. That guide also lists what `dockerd` needs inside the sandbox, such as `--iptables=false` and a tmpfs at `/var/lib/docker`.
+
+Two opt-ins are needed. The template sets `privileged`, and the pool its `workerSelector` targets sets `sandboxClasses[].allowPrivilegedActors: true`. A worker whose pool doesn't allow it fails the actor with `FailedPrecondition` rather than run the container unprivileged. Enable it only on pools meant for such workloads, ideally on dedicated nodes.
+
+To forbid privileged containers cluster-wide, run both `ate-api-server` and `ate-controller` with `--disable-privileged-actors`. The API server then rejects new templates that set `privileged` with `FailedPrecondition`, and the controller ignores `allowPrivilegedActors` on every pool, so actors from existing templates fail on their workers.
 
 ### Per-container limits
 

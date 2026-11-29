@@ -110,6 +110,9 @@ var (
 	maxActors              = pflag.Int("max-actors", 1000, "How many actors this worker will host at once")
 	usageSampleInterval    = pflag.Duration("usage-sample-interval", time.Minute, "How often the ateworker samples the resource usage of its actors. Each sample writes an ate.actor.usage_sampled record per actor, and GetActiveWorkloadStats serves the latest.")
 
+	// Set by the WorkerPool controller from sandboxClasses[].allowPrivilegedActors.
+	allowPrivilegedActors = pflag.Bool("allow-privileged-actors", false, "Run containers whose template sets securityContext.privileged. Without it the worker fails such actors.")
+
 	showVersion  = pflag.Bool("version", false, "Print version and exit.")
 	logLevelFlag = pflag.String("log-level", "info", "Minimum log level: debug, info, warn, or error.")
 	previewFlags = pflag.StringSlice("preview", nil, "Preview gates to enable.")
@@ -423,6 +426,10 @@ type AteWorkerService struct {
 
 	// enableCoreTags indicates whether the host kernel supports core tagging.
 	enableCoreTags bool
+
+	// allowPrivilegedActors is --allow-privileged-actors: whether containers
+	// with securityContext.privileged may run here.
+	allowPrivilegedActors bool
 }
 
 var _ ateworkerpb.WorkerServer = (*AteWorkerService)(nil)
@@ -430,17 +437,18 @@ var _ ateworkerpb.WorkerServer = (*AteWorkerService)(nil)
 // NewService creates a new AteWorkerService.
 func NewService(tunnel *atunnel.Tunnel, actorLogger *actorlog.ActorLogger, maxActors int, flags *flagStore, bootID string) *AteWorkerService {
 	s := &AteWorkerService{
-		locks:            actorlock.New(),
-		inFlight:         actorlock.NewInFlight(),
-		actors:           map[string]*hostedActor{},
-		maxActors:        maxActors,
-		tunnel:           tunnel,
-		actorLogger:      actorLogger,
-		cgroupRoot:       defaultCgroupRoot,
-		flags:            flags,
-		checkpointWrites: make(chan struct{}, checkpointWriteSlots),
-		bootID:           bootID,
-		enableCoreTags:   checkCoreTagsSupported(),
+		locks:                 actorlock.New(),
+		inFlight:              actorlock.NewInFlight(),
+		actors:                map[string]*hostedActor{},
+		maxActors:             maxActors,
+		tunnel:                tunnel,
+		actorLogger:           actorLogger,
+		cgroupRoot:            defaultCgroupRoot,
+		flags:                 flags,
+		checkpointWrites:      make(chan struct{}, checkpointWriteSlots),
+		bootID:                bootID,
+		enableCoreTags:        checkCoreTagsSupported(),
+		allowPrivilegedActors: *allowPrivilegedActors,
 	}
 	s.borrow = &memborrow.Ledger{Unbooked: s.unbookedMemory}
 	return s
@@ -706,14 +714,15 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		return nil, err
 	}
 	rcmd := &runsc{
-		path:           req.GetRunscPath(),
-		actorUID:       req.GetActorUid(),
-		actorDirs:      req.GetActorDirs(),
-		size:           sizing.FromLimits(req.GetResources().GetLimits()),
-		durableVolumes: durableVolumeNames(req.GetSpec()),
-		containers:     req.GetSpec().GetContainers(),
-		flags:          s.flags,
-		enableCoreTags: s.enableCoreTags,
+		path:            req.GetRunscPath(),
+		actorUID:        req.GetActorUid(),
+		actorDirs:       req.GetActorDirs(),
+		size:            sizing.FromLimits(req.GetResources().GetLimits()),
+		durableVolumes:  durableVolumeNames(req.GetSpec()),
+		containers:      req.GetSpec().GetContainers(),
+		flags:           s.flags,
+		enableCoreTags:  s.enableCoreTags,
+		allowPrivileged: s.allowPrivilegedActors,
 	}
 	var containersToDelete []string
 	defer func() {
@@ -866,11 +875,12 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 
 	// Checkpoint only saves state; no sizing is applied, so size is left zero.
 	rcmd := &runsc{
-		path:           req.GetRunscPath(),
-		actorUID:       req.GetActorUid(),
-		actorDirs:      req.GetActorDirs(),
-		flags:          s.flags,
-		enableCoreTags: s.enableCoreTags,
+		path:            req.GetRunscPath(),
+		actorUID:        req.GetActorUid(),
+		actorDirs:       req.GetActorDirs(),
+		flags:           s.flags,
+		enableCoreTags:  s.enableCoreTags,
+		allowPrivileged: s.allowPrivilegedActors,
 	}
 
 	checkpointPath := req.GetActorDirs().GetCheckpointDir()
@@ -1185,14 +1195,15 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 		return nil, err
 	}
 	rcmd := &runsc{
-		path:           req.GetRunscPath(),
-		actorUID:       req.GetActorUid(),
-		actorDirs:      req.GetActorDirs(),
-		size:           sizing.FromLimits(req.GetResources().GetLimits()),
-		durableVolumes: durableVolumeNames(req.GetSpec()),
-		containers:     req.GetSpec().GetContainers(),
-		flags:          s.flags,
-		enableCoreTags: s.enableCoreTags,
+		path:            req.GetRunscPath(),
+		actorUID:        req.GetActorUid(),
+		actorDirs:       req.GetActorDirs(),
+		size:            sizing.FromLimits(req.GetResources().GetLimits()),
+		durableVolumes:  durableVolumeNames(req.GetSpec()),
+		containers:      req.GetSpec().GetContainers(),
+		flags:           s.flags,
+		enableCoreTags:  s.enableCoreTags,
+		allowPrivileged: s.allowPrivilegedActors,
 	}
 	var containersToDelete []string
 	defer func() {
@@ -1380,11 +1391,12 @@ func (s *AteWorkerService) terminateWorkload(ctx context.Context, actorRef resou
 	}
 
 	rcmd := &runsc{
-		path:           runscPath,
-		actorUID:       actorUID,
-		actorDirs:      actorDirs,
-		flags:          s.flags,
-		enableCoreTags: s.enableCoreTags,
+		path:            runscPath,
+		actorUID:        actorUID,
+		actorDirs:       actorDirs,
+		flags:           s.flags,
+		enableCoreTags:  s.enableCoreTags,
+		allowPrivileged: s.allowPrivilegedActors,
 	}
 
 	// Detached from the caller: a deadline mid-`runsc delete` would leave the

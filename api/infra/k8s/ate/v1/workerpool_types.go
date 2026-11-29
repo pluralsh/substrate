@@ -132,6 +132,25 @@ type WorkerPoolSandboxClass struct {
 	//
 	// +optional
 	ConfigRef *SandboxConfigReference `json:"configRef,omitempty"`
+
+	// allowPrivilegedActors lets this pool's workers run containers whose
+	// ActorTemplate sets securityContext.privileged, for example to run a
+	// container engine inside the actor. The sandbox stays the isolation
+	// boundary, but the workload gets full privilege inside it:
+	//
+	//   - microvm: each actor owns a whole guest kernel and can drive every
+	//     guest-to-host interface (virtio devices, the guest agent channel)
+	//     directly.
+	//   - gvisor: the Sentry grants every capability inside the sandbox
+	//     (never on the host), and runsc runs with --net-raw and
+	//     --allow-packet-socket-write, so the actor can open raw sockets and
+	//     write arbitrary packets on its own network interface.
+	//
+	// Enable it only on pools meant for that, ideally on dedicated nodes.
+	// Workers of pools without it fail privileged actors.
+	//
+	// +optional
+	AllowPrivilegedActors *bool `json:"allowPrivilegedActors,omitempty"`
 }
 
 // SandboxConfigReference names a cluster-scoped SandboxConfig.

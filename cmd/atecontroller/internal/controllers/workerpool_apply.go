@@ -25,6 +25,7 @@ import (
 	appsv1ac "k8s.io/client-go/applyconfigurations/apps/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	"k8s.io/utils/ptr"
 
 	atev1 "go.ate.dev/substrate/api/infra/k8s/ate/v1"
 	"go.ate.dev/substrate/internal/deviceplugin"
@@ -167,6 +168,9 @@ func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, s
 	}
 	previewArg := "--preview=" + strings.Join(enabledGates(), ",")
 	args = append(args, previewArg)
+	if allowsPrivilegedActors(wp) {
+		args = append(args, "--allow-privileged-actors")
+	}
 
 	containerAC := corev1ac.Container().
 		WithName("worker").
@@ -695,4 +699,22 @@ func nodeSelectorRequirementToApply(req *corev1.NodeSelectorRequirement) *corev1
 		ac.WithValues(req.Values...)
 	}
 	return ac
+}
+
+// withoutPrivilegedActors returns a copy of wp with allowPrivilegedActors
+// cleared on every sandbox class.
+func withoutPrivilegedActors(wp *atev1.WorkerPool) *atev1.WorkerPool {
+	out := wp.DeepCopy()
+	for i := range out.Spec.SandboxClasses {
+		out.Spec.SandboxClasses[i].AllowPrivilegedActors = nil
+	}
+	return out
+}
+
+// allowsPrivilegedActors reports whether the pool opts its workers in to
+// privileged actors.
+func allowsPrivilegedActors(wp *atev1.WorkerPool) bool {
+	return slices.ContainsFunc(wp.Spec.SandboxClasses, func(c atev1.WorkerPoolSandboxClass) bool {
+		return ptr.Deref(c.AllowPrivilegedActors, false)
+	})
 }

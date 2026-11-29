@@ -544,6 +544,13 @@ func (s *AteWorkerService) restoreMemoryFidelity(ctx context.Context, p actorBoo
 	if err := s.tunnel.ActivateIngress(p.attribution(), s.sandboxDialer(p.actorUID)); err != nil {
 		return err
 	}
+	// The guest keeps the size it was snapshotted with, not the actor's current limit.
+	if guest, err := client.GuestMemoryBytes(ctx); err != nil {
+		slog.WarnContext(ctx, "Failed to read the restored guest's memory size; its memory guard counts guest RAM as used",
+			slog.String("id", actorUID), slog.Any("err", err))
+	} else {
+		ra.memory.SetFixed(guest)
+	}
 	ra.memory.Resume(uint64(s.leafMemoryHigh(p.size.MemoryBytes)))
 	s.setRunningVM(actorUID, ra)
 	go s.watchVM(p.attribution(), p.actorDirs, ra)

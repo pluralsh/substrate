@@ -16,6 +16,7 @@ package ocispec
 
 import (
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -55,6 +56,12 @@ type MicroVMOptions struct {
 	// staged into the share.
 	ActorDirs     *ateworkerpb.ActorDirs
 	ContainerName string
+	// Privileged skips the in-guest hardening below (masked and read-only
+	// paths, read-only /sys, the device allowlist) and gives the container a
+	// writable cgroup2 hierarchy, so it can run a container engine. The guest
+	// kernel stays the boundary: the actor owns its whole VM. The caller must
+	// check that the worker allows privileged actors.
+	Privileged bool
 }
 
 // ShapeMicroVM repoints volume bind mounts to guest share paths, applies
@@ -81,16 +88,14 @@ func ShapeMicroVM(spec *specs.Spec, o MicroVMOptions) error {
 			}
 		}
 	}
-	// Mask each directory with a read-only tmpfs, as runc's maskDir does.
-	// https://github.com/opencontainers/runc/blob/7d36b05953ebb377900a0a565d8b0754e464be0b/libcontainer/rootfs_linux.go#L1338-L1350
-	for _, dir := range guestMaskedDirPaths(runtime.GOARCH) {
-		spec.Mounts = append(spec.Mounts, specs.Mount{Destination: dir, Type: "tmpfs", Source: "tmpfs", Options: []string{"ro", "nr_blocks=1", "nr_inodes=1"}})
-	}
-
 	if spec.Linux == nil {
 		spec.Linux = &specs.Linux{}
 	}
-	// gVisor has no privileged-port limit, and runsc ignores this key.
+	// gVisor has no privileged-port limit, and runsc ignores this key. Privileged
+	// containers get it too: they still run their processes as the image's
+	// user, which binds its ports without CAP_NET_BIND_SERVICE. Both sysctls are
+	// per network namespace, so containers an engine starts inside keep the
+	// kernel defaults.
 	if spec.Linux.Sysctl == nil {
 		spec.Linux.Sysctl = map[string]string{}
 	}
@@ -102,6 +107,16 @@ func ShapeMicroVM(spec *specs.Spec, o MicroVMOptions) error {
 	if _, ok := spec.Linux.Sysctl["net.ipv4.ping_group_range"]; !ok {
 		spec.Linux.Sysctl["net.ipv4.ping_group_range"] = "0 2147483647"
 	}
+	if o.Privileged {
+		shapePrivileged(spec)
+		return nil
+	}
+	// Mask each directory with a read-only tmpfs, as runc's maskDir does.
+	// https://github.com/opencontainers/runc/blob/7d36b05953ebb377900a0a565d8b0754e464be0b/libcontainer/rootfs_linux.go#L1338-L1350
+	for _, dir := range guestMaskedDirPaths(runtime.GOARCH) {
+		spec.Mounts = append(spec.Mounts, specs.Mount{Destination: dir, Type: "tmpfs", Source: "tmpfs", Options: []string{"ro", "nr_blocks=1", "nr_inodes=1"}})
+	}
+
 	// gVisor needs neither list: its procfs and sysfs leave out the masked
 	// files and keep most of /proc/sys read-only.
 	spec.Linux.MaskedPaths = guestMaskedFilePaths()
@@ -110,6 +125,41 @@ func ShapeMicroVM(spec *specs.Spec, o MicroVMOptions) error {
 	// sets CgroupsPath.
 	spec.Linux.Resources = mergeKataResources(spec.Linux.Resources)
 	return nil
+}
+
+// shapePrivileged finishes the spec of a privileged guest container, the
+// equivalent of a privileged container under containerd inside the VM: no
+// masked or read-only paths, read-write /sys, a read-write cgroup2 mount, and
+// every guest device, with tun, fuse and kmsg nodes. Capabilities already hold
+// the full set (atelet sets them with Privileged).
+func shapePrivileged(spec *specs.Spec) {
+	makeSysfsWritable(spec)
+	spec.Mounts = append(spec.Mounts, specs.Mount{
+		Destination: "/sys/fs/cgroup",
+		Type:        "cgroup2",
+		Source:      "cgroup2",
+		Options:     []string{"nosuid", "noexec", "nodev", "rw"},
+	})
+	spec.Linux.MaskedPaths = nil
+	spec.Linux.ReadonlyPaths = nil
+	resources := mergeKataResources(spec.Linux.Resources)
+	// A container engine creates device nodes for its own containers
+	// (/dev/null, /dev/net/tun, ...), so allow every guest device.
+	resources.Devices = []specs.LinuxDeviceCgroup{{Allow: true, Access: "rwm"}}
+	spec.Linux.Resources = resources
+	// The agent creates only the OCI default nodes in the container's /dev.
+	// Container engines and kubelet expect these too; they exist only in the
+	// guest kernel, so they give the actor no host device.
+	spec.Linux.Devices = append(spec.Linux.Devices, privilegedGuestDevices...)
+}
+
+// privilegedGuestDevices are the device nodes a privileged guest container
+// gets beyond the OCI defaults: tun for container and VPN networking, fuse
+// for fuse-overlayfs and FUSE file systems, and kmsg, which kubelet reads.
+var privilegedGuestDevices = []specs.LinuxDevice{
+	{Path: "/dev/net/tun", Type: "c", Major: 10, Minor: 200, FileMode: new(os.FileMode(0o666))},
+	{Path: "/dev/fuse", Type: "c", Major: 10, Minor: 229, FileMode: new(os.FileMode(0o666))},
+	{Path: "/dev/kmsg", Type: "c", Major: 1, Minor: 11, FileMode: new(os.FileMode(0o644))},
 }
 
 // mergeKataResources fills in the kata defaults that the caller's spec leaves
