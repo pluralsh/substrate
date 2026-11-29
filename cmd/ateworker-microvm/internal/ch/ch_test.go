@@ -38,6 +38,8 @@ type fakeCH struct {
 	mu       sync.Mutex
 	requests []recordedReq
 	srv      *http.Server
+	// vmInfo, when set, is the vm.info reply
+	vmInfo string
 }
 
 type recordedReq struct {
@@ -60,7 +62,13 @@ func startFakeCH(t *testing.T) (*Client, *fakeCH) {
 		body, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
 		f.requests = append(f.requests, recordedReq{method: r.Method, path: r.URL.Path, body: string(body)})
+		vmInfo := f.vmInfo
 		f.mu.Unlock()
+		if r.URL.Path == "/api/v1/vm.info" && vmInfo != "" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(vmInfo))
+			return
+		}
 		if r.URL.Path == "/api/v1/vmm.ping" {
 			// Mirror what a real VMM answers, which callers parse for its version.
 			w.Header().Set("Content-Type", "application/json")
@@ -82,6 +90,20 @@ func (f *fakeCH) recorded() []recordedReq {
 	out := make([]recordedReq, len(f.requests))
 	copy(out, f.requests)
 	return out
+}
+
+func TestGuestMemoryBytes(t *testing.T) {
+	client, fake := startFakeCH(t)
+	if _, err := client.GuestMemoryBytes(t.Context()); err == nil {
+		t.Error("GuestMemoryBytes() with no vm.info succeeded")
+	}
+	fake.mu.Lock()
+	fake.vmInfo = `{"config":{"memory":{"size":12079595520,"shared":true}},"state":"Running","memory_actual_size":12079595520}`
+	fake.mu.Unlock()
+	got, err := client.GuestMemoryBytes(t.Context())
+	if err != nil || got != 12079595520 {
+		t.Errorf("GuestMemoryBytes() = %d, %v, want 12079595520", got, err)
+	}
 }
 
 func TestClientLifecycleCalls(t *testing.T) {

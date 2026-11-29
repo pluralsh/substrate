@@ -139,13 +139,57 @@ func TestMemoryWatch(t *testing.T) {
 					"memory.stat":         memoryStat(s.current-min(s.cache, s.current), s.cache),
 					"memory.pressure":     fmt.Sprintf("some avg10=0.00 avg60=0.00 avg300=0.00 total=%d\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n", s.stallMs*1000),
 				})
-				got, current, err := w.Check(dir, limit, start.Add(s.after))
+				got, current, err := w.Check(dir, limit, 0, start.Add(s.after))
 				if err != nil {
 					t.Fatal(err)
 				}
 				if got != s.want || current != s.current {
 					t.Errorf("step %d: Check() = %v, %d, want %v, %d", i, got, current, s.want, s.current)
 				}
+			}
+		})
+	}
+}
+
+// A microVM whose guest has filled its RAM with page cache, stalled while the
+// host reclaims the page cache of its virtio-fs writes, is not stuck: its guest
+// RAM is fixed. It still is once the memory outside the guest fills what the
+// limit leaves it.
+func TestMemoryWatchFixed(t *testing.T) {
+	const (
+		guest = 12288 << 20
+		limit = 13156 << 20 // the guest's 12GiB plus 4MiB and 72MiB per GiB booked on top
+	)
+	for _, tc := range []struct {
+		name    string
+		fixed   uint64
+		outside uint64 // used memory besides the guest
+		want    bool
+	}{
+		{name: "guest counted as used", fixed: 0, outside: 100 << 20, want: true},
+		{name: "guest left out", fixed: guest, outside: 100 << 20, want: false},
+		{name: "outside the guest near the limit", fixed: guest, outside: limit - guest - 32<<20, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			start := time.Now()
+			used := guest + tc.outside
+			var w MemoryWatch
+			var got bool
+			for i, stallMs := range []uint64{0, 500, 1000} {
+				writeCgroupFiles(t, dir, map[string]string{
+					"memory.events.local": fmt.Sprintf("high %d\n", stallMs),
+					"memory.current":      fmt.Sprint(limit + 4<<20),
+					"memory.stat":         memoryStat(used, limit+4<<20-used),
+					"memory.pressure":     fmt.Sprintf("some avg10=0.00 avg60=0.00 avg300=0.00 total=%d\n", stallMs*1000),
+				})
+				var err error
+				if got, _, err = w.Check(dir, limit, tc.fixed, start.Add(time.Duration(i)*500*time.Millisecond)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got != tc.want {
+				t.Errorf("Check() = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -169,7 +213,7 @@ func TestMemoryWatchCapsOvershoot(t *testing.T) {
 			"memory.events.local": "high 0\n",
 		})
 		var w MemoryWatch
-		if got, _, err := w.Check(dir, limit, time.Now()); err != nil || got != tc.want {
+		if got, _, err := w.Check(dir, limit, 0, time.Now()); err != nil || got != tc.want {
 			t.Errorf("Check() at %d over = %v, %v, want %v", tc.current-limit, got, err, tc.want)
 		}
 	}
@@ -177,7 +221,7 @@ func TestMemoryWatchCapsOvershoot(t *testing.T) {
 
 func TestMemoryWatchMissingCgroup(t *testing.T) {
 	var w MemoryWatch
-	if _, _, err := w.Check(filepath.Join(t.TempDir(), "gone"), 1, time.Now()); err == nil {
+	if _, _, err := w.Check(filepath.Join(t.TempDir(), "gone"), 1, 0, time.Now()); err == nil {
 		t.Error("Check() on a missing cgroup succeeded")
 	}
 }
@@ -195,7 +239,7 @@ func TestMemoryWatchStaleStat(t *testing.T) {
 		"memory.events.local": "high 0\n",
 	})
 	var w MemoryWatch
-	if got, _, err := w.Check(dir, limit, time.Now()); err != nil || got {
+	if got, _, err := w.Check(dir, limit, 0, time.Now()); err != nil || got {
 		t.Errorf("Check() = %v, %v, want false", got, err)
 	}
 }
