@@ -161,27 +161,31 @@ func TestMemoryWatchFixed(t *testing.T) {
 		limit = 13156 << 20 // the guest's 12GiB plus 4MiB and 72MiB per GiB booked on top
 	)
 	for _, tc := range []struct {
-		name    string
-		fixed   uint64
-		outside uint64 // used memory besides the guest
-		want    bool
+		name     string
+		fixed    uint64
+		resident uint64 // the guest RAM the guest has touched, in shmem
+		outside  uint64 // used memory besides the guest, in anon
+		want     bool
 	}{
-		{name: "guest counted as used", fixed: 0, outside: 100 << 20, want: true},
-		{name: "guest left out", fixed: guest, outside: 100 << 20, want: false},
-		{name: "outside the guest near the limit", fixed: guest, outside: limit - guest - 32<<20, want: true},
+		{name: "guest counted as used", fixed: 0, resident: guest, outside: 100 << 20, want: true},
+		{name: "guest left out", fixed: guest, resident: guest, outside: 100 << 20, want: false},
+		{name: "outside the guest near the limit", fixed: guest, resident: guest, outside: limit - guest - 32<<20, want: true},
+		{name: "guest partly touched", fixed: guest, resident: guest / 2, outside: 100 << 20, want: false},
+		{name: "outside a partly touched guest near the limit", fixed: guest, resident: guest / 2, outside: limit - guest - 32<<20, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			start := time.Now()
-			used := guest + tc.outside
+			cache := limit + 4<<20 - tc.resident - tc.outside
 			var w MemoryWatch
 			var got bool
 			for i, stallMs := range []uint64{0, 500, 1000} {
 				writeCgroupFiles(t, dir, map[string]string{
 					"memory.events.local": fmt.Sprintf("high %d\n", stallMs),
 					"memory.current":      fmt.Sprint(limit + 4<<20),
-					"memory.stat":         memoryStat(used, limit+4<<20-used),
-					"memory.pressure":     fmt.Sprintf("some avg10=0.00 avg60=0.00 avg300=0.00 total=%d\n", stallMs*1000),
+					"memory.stat": fmt.Sprintf("anon %d\nfile %d\nkernel 0\nsock 0\nshmem %d\ninactive_file %d\nactive_file 0\n",
+						tc.outside, tc.resident+cache, tc.resident, cache),
+					"memory.pressure": fmt.Sprintf("some avg10=0.00 avg60=0.00 avg300=0.00 total=%d\n", stallMs*1000),
 				})
 				var err error
 				if got, _, err = w.Check(dir, limit, tc.fixed, start.Add(time.Duration(i)*500*time.Millisecond)); err != nil {
@@ -251,7 +255,7 @@ func TestMemoryUsed(t *testing.T) {
 	writeCgroupFiles(t, dir, map[string]string{
 		"memory.stat": "anon 1\nfile 104\nkernel 2\nsock 4\nshmem 8\nfile_dirty 16\ninactive_file 32\nactive_file 64\n",
 	})
-	if got, err := memoryUsed(dir); err != nil || got != 1+2+4+8 {
-		t.Errorf("memoryUsed() = %d, %v, want 15", got, err)
+	if used, shmem, err := memoryUsed(dir); err != nil || used != 1+2+4+8 || shmem != 8 {
+		t.Errorf("memoryUsed() = %d, %d, %v, want 15, 8", used, shmem, err)
 	}
 }
