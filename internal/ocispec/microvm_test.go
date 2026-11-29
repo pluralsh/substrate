@@ -341,6 +341,12 @@ func TestShapeMicroVM_Privileged(t *testing.T) {
 	if diff := cmp.Diff([]string{"/dev/net/tun", "/dev/fuse", "/dev/kmsg"}, paths); diff != "" {
 		t.Errorf("device nodes mismatch (-want +got):\n%s", diff)
 	}
+	// The image's user still binds its ports and pings without capabilities.
+	for key, want := range map[string]string{"net.ipv4.ip_unprivileged_port_start": "0", "net.ipv4.ping_group_range": "0 2147483647"} {
+		if got := spec.Linux.Sysctl[key]; got != want {
+			t.Errorf("sysctl %s = %q, want %q", key, got, want)
+		}
+	}
 }
 
 func TestShapeMicroVM_UnprivilegedKeepsHardening(t *testing.T) {
