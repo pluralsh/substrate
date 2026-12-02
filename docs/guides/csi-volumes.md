@@ -104,6 +104,25 @@ volumes:
 * `name`: Unique DNS-label-compliant volume name.
 * `external.template.capacityBytes`: The requested volume size in bytes (e.g. `1073741824` for 1Gi).
 * `external.template.storageClassName`: Name of a Kubernetes `StorageClass` present in the cluster whose `provisioner` matches a registered `CSIDriverConfig`.
+* `external.template.volumeMode`: `EXTERNAL_VOLUME_MODE_FILESYSTEM` (the default) or `EXTERNAL_VOLUME_MODE_BLOCK`. See [Block volumes](#block-volumes).
+
+#### Block volumes
+
+With `volumeMode: EXTERNAL_VOLUME_MODE_BLOCK`, Substrate asks the driver for a raw block device and the microVM runtime attaches it to the guest as a virtio-blk disk. The guest mounts it as ext4, so the host page cache and virtio-fs stay out of the volume's I/O. gVisor workers reject block volumes.
+
+The driver's node plugin publishes the device by bind-mounting a device node onto the target path. The worker runs unprivileged, and the container runtime only lets it open devices kubelet granted it at startup, so the node plugin can't hand it a disk attached later directly. Instead the node keeps block volume slots: device-mapper devices named `ate-blk-0`, `ate-blk-1` and so on, created with an `error` table before atelet and the workers start. atelet advertises them as `ate.dev/block-volume-slots`, and a worker pool for these templates requests it in its pod template:
+
+```yaml
+spec:
+  template:
+    resources:
+      limits:
+        ate.dev/block-volume-slots: "1"
+```
+
+The node plugin publishes a volume by loading a free slot's table with a `linear` target over the disk and bind-mounting the slot's `/dev/dm-N` node. It loads the `error` table again when it unstages the volume. A table reload keeps the device number, so the worker's grant still covers the slot. The driver formats a blank disk as ext4 itself.
+
+A MEMORY snapshot is only consistent with the disk as the actor left it. After a resume runs an actor over its block volumes, Substrate records it in `status.externalVolumes.blockUsedAfterGeneration`, and later resumes from older snapshots fall back to ROOTFS.
 
 #### `containers[].volumeMounts[]`
 

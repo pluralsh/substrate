@@ -19,6 +19,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"time"
 
 	pluginapi "k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1"
 
@@ -34,6 +35,7 @@ const hostDevRoot = "/host/dev"
 // kubelet as extended resources, in the background for the lifetime of ctx. This
 // is what lets a worker be granted /dev/kvm without running privileged. atelet
 // already runs per node, so it hosts this rather than adding a second DaemonSet.
+// It also advertises the node's block volume slots once they exist.
 //
 // Failures are logged, never fatal: a node that cannot advertise devices still
 // runs every sandbox class that needs none.
@@ -46,6 +48,10 @@ func startDevicePlugins(ctx context.Context) {
 		return
 	}
 
+	go runPlugin(ctx, deviceplugin.ResourceBlockVolumeSlots, func() (*deviceplugin.Plugin, bool) {
+		return deviceplugin.NewBlockVolumeSlots(sysBlock), waitForBlockVolumeSlots(ctx)
+	})
+
 	devices := deviceplugin.Available(deviceplugin.SandboxDevices, hostDevRoot)
 	if len(devices) == 0 {
 		slog.InfoContext(ctx, "No sandbox host devices present on this node; not advertising any",
@@ -54,11 +60,48 @@ func startDevicePlugins(ctx context.Context) {
 	}
 
 	for _, dev := range devices {
-		go func() {
-			if err := deviceplugin.New(dev).Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-				slog.ErrorContext(ctx, "Device plugin stopped",
-					slog.String("resource", dev.ResourceName), slog.Any("err", err))
-			}
-		}()
+		go runPlugin(ctx, dev.ResourceName, func() (*deviceplugin.Plugin, bool) { return deviceplugin.New(dev), true })
+	}
+}
+
+func runPlugin(ctx context.Context, resource string, build func() (*deviceplugin.Plugin, bool)) {
+	p, ok := build()
+	if !ok {
+		return
+	}
+	if err := p.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		slog.ErrorContext(ctx, "Device plugin stopped",
+			slog.String("resource", resource), slog.Any("err", err))
+	}
+}
+
+// sysBlock lists the node's block devices. sysfs isn't namespaced by the
+// container runtime, so atelet's own /sys/block is the node's.
+const sysBlock = "/sys/block"
+
+// blockVolumeSlotPoll is how often atelet looks for block volume slots on a
+// node that has none yet.
+const blockVolumeSlotPoll = 15 * time.Second
+
+// waitForBlockVolumeSlots waits until the node has block volume slots, which
+// node setup may create after atelet starts, and reports whether it found any
+// before ctx ended. Most nodes never get any.
+func waitForBlockVolumeSlots(ctx context.Context) bool {
+	ticker := time.NewTicker(blockVolumeSlotPoll)
+	defer ticker.Stop()
+	for {
+		paths, err := deviceplugin.BlockVolumeSlots(sysBlock)
+		if err != nil {
+			slog.ErrorContext(ctx, "Listing block volume slots failed", slog.Any("err", err))
+		}
+		if len(paths) > 0 {
+			slog.InfoContext(ctx, "Found block volume slots", slog.Int("count", len(paths)))
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ticker.C:
+		}
 	}
 }

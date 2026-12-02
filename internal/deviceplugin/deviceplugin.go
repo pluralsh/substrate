@@ -55,7 +55,16 @@ const (
 	// ResourceKVM grants /dev/kvm, which the micro-VM runtime needs to create a
 	// VM (cloud-hypervisor fails with EPERM on VmCreate without it).
 	ResourceKVM = "ate.dev/kvm"
+
+	// ResourceBlockVolumeSlots grants every block volume slot on the node. A
+	// worker pool whose templates mount BLOCK external volumes requests it in
+	// its pod template. See BlockVolumeSlots.
+	ResourceBlockVolumeSlots = "ate.dev/block-volume-slots"
 )
+
+// BlockVolumeSlotPrefix starts the device-mapper name of every block volume
+// slot: ate-blk-0, ate-blk-1 and so on.
+const BlockVolumeSlotPrefix = "ate-blk-"
 
 // SandboxDevices are the host devices a sandbox runtime needs a grant for.
 // atelet advertises whichever of these exist on its node.
@@ -105,11 +114,45 @@ func Available(devs []HostDevice, devRoot string) []HostDevice {
 	return out
 }
 
-// Plugin serves the kubelet device plugin API for a single HostDevice.
+// BlockVolumeSlots returns the device nodes of the node's block volume slots,
+// read from sysBlock, the node's /sys/block.
+//
+// A slot is a device-mapper device named BlockVolumeSlotPrefix<n>, created at
+// node setup with an error table. The node plugin of a CSI driver that serves
+// BLOCK volumes reloads a free slot's table to map the volume's disk, and
+// bind-mounts the slot's device node onto the publish target. A table reload
+// keeps the device number, so the grant a worker got when it started covers
+// every volume published on the node later. Every worker on the node is
+// granted every slot, so the slots must exist before the workers start, and
+// each one only reaches the disks of the actors its node runs.
+func BlockVolumeSlots(sysBlock string) ([]string, error) {
+	names, err := filepath.Glob(filepath.Join(sysBlock, "dm-*", "dm", "name"))
+	if err != nil {
+		return nil, fmt.Errorf("while listing device-mapper devices: %w", err)
+	}
+	var paths []string
+	for _, name := range names {
+		b, err := os.ReadFile(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("while reading %q: %w", name, err)
+		}
+		if strings.HasPrefix(strings.TrimSpace(string(b)), BlockVolumeSlotPrefix) {
+			paths = append(paths, "/dev/"+filepath.Base(filepath.Dir(filepath.Dir(name))))
+		}
+	}
+	return paths, nil
+}
+
+// Plugin serves the kubelet device plugin API for one resource.
 type Plugin struct {
 	pluginapi.UnimplementedDevicePluginServer
 
-	dev HostDevice
+	resource string
+	// paths returns the device nodes Allocate grants.
+	paths func() ([]string, error)
 	// each socket is socketPrefix plus a random suffix
 	socketPrefix string
 	devices      []*pluginapi.Device
@@ -119,18 +162,37 @@ var _ pluginapi.DevicePluginServer = (*Plugin)(nil)
 
 // New builds a Plugin for dev. Call Run to serve it.
 func New(dev HostDevice) *Plugin {
+	return newPlugin(dev.ResourceName, filepath.Base(dev.Path), func() ([]string, error) {
+		return []string{dev.Path}, nil
+	})
+}
+
+// NewBlockVolumeSlots builds a Plugin that grants every block volume slot under
+// sysBlock (see BlockVolumeSlots), listed again at each Allocate.
+func NewBlockVolumeSlots(sysBlock string) *Plugin {
+	return newPlugin(ResourceBlockVolumeSlots, strings.TrimSuffix(BlockVolumeSlotPrefix, "-"), func() ([]string, error) {
+		paths, err := BlockVolumeSlots(sysBlock)
+		if err == nil && len(paths) == 0 {
+			err = errors.New("no block volume slots on this node")
+		}
+		return paths, err
+	})
+}
+
+func newPlugin(resource, idPrefix string, paths func() ([]string, error)) *Plugin {
 	devices := make([]*pluginapi.Device, 0, deviceCount)
 	for i := range deviceCount {
 		devices = append(devices, &pluginapi.Device{
-			ID:     fmt.Sprintf("%s-%d", filepath.Base(dev.Path), i),
+			ID:     fmt.Sprintf("%s-%d", idPrefix, i),
 			Health: pluginapi.Healthy,
 		})
 	}
 	return &Plugin{
-		dev: dev,
+		resource: resource,
+		paths:    paths,
 		// in the directory kubelet watches, named after the resource so two
 		// plugins never collide
-		socketPrefix: filepath.Join(pluginapi.DevicePluginPath, socketPrefix(dev.ResourceName)),
+		socketPrefix: filepath.Join(pluginapi.DevicePluginPath, socketPrefix(resource)),
 		devices:      devices,
 	}
 }
@@ -190,14 +252,14 @@ func (p *Plugin) Run(ctx context.Context) error {
 		srv, err := p.serveAndRegister(ctx)
 		if err != nil {
 			slog.ErrorContext(ctx, "Device plugin registration failed; retrying",
-				slog.String("resource", p.dev.ResourceName), slog.Any("err", err))
+				slog.String("resource", p.resource), slog.Any("err", err))
 			if !sleepCtx(ctx, 5*time.Second) {
 				break
 			}
 			continue
 		}
 		slog.InfoContext(ctx, "Device plugin registered",
-			slog.String("resource", p.dev.ResourceName), slog.String("device", p.dev.Path))
+			slog.String("resource", p.resource))
 
 		// stat after registering, so a Create already queued for this same
 		// socket (say, kubelet came up while we slept on a retry) is ignored
@@ -222,7 +284,7 @@ func (p *Plugin) serveAndRegister(ctx context.Context) (*grpc.Server, error) {
 	go func() {
 		if err := srv.Serve(lis); err != nil {
 			slog.ErrorContext(ctx, "Device plugin server stopped",
-				slog.String("resource", p.dev.ResourceName), slog.Any("err", err))
+				slog.String("resource", p.resource), slog.Any("err", err))
 		}
 	}()
 
@@ -248,10 +310,10 @@ func (p *Plugin) register(ctx context.Context, socket string) error {
 	_, err = pluginapi.NewRegistrationClient(conn).Register(ctx, &pluginapi.RegisterRequest{
 		Version:      pluginapi.Version,
 		Endpoint:     filepath.Base(socket),
-		ResourceName: p.dev.ResourceName,
+		ResourceName: p.resource,
 	})
 	if err != nil {
-		return fmt.Errorf("while registering %q with kubelet: %w", p.dev.ResourceName, err)
+		return fmt.Errorf("while registering %q with kubelet: %w", p.resource, err)
 	}
 	return nil
 }
@@ -270,7 +332,7 @@ func (p *Plugin) waitForKubeletRestart(ctx context.Context, watcher *fsnotify.Wa
 			}
 			if kubeletRestarted(event, pluginapi.KubeletSocket, registered) {
 				slog.InfoContext(ctx, "Kubelet restarted; re-registering device plugin",
-					slog.String("resource", p.dev.ResourceName))
+					slog.String("resource", p.resource))
 				return
 			}
 		case err, ok := <-watcher.Errors:
@@ -278,7 +340,7 @@ func (p *Plugin) waitForKubeletRestart(ctx context.Context, watcher *fsnotify.Wa
 				return
 			}
 			slog.ErrorContext(ctx, "Device plugin socket watch error",
-				slog.String("resource", p.dev.ResourceName), slog.Any("err", err))
+				slog.String("resource", p.resource), slog.Any("err", err))
 		}
 	}
 }
@@ -316,23 +378,29 @@ func (p *Plugin) ListAndWatch(_ *pluginapi.Empty, stream pluginapi.DevicePlugin_
 	return nil
 }
 
-// Allocate returns the device node for each requested container. Kubelet turns
-// each DeviceSpec into a device node plus a matching cgroup allow, so the
-// container gets this device and no other.
+// Allocate returns the resource's device nodes for each requested container.
+// Kubelet turns each DeviceSpec into a device node plus a matching cgroup
+// allow, so the container gets these devices and no other.
 func (p *Plugin) Allocate(_ context.Context, req *pluginapi.AllocateRequest) (*pluginapi.AllocateResponse, error) {
+	paths, err := p.paths()
+	if err != nil {
+		return nil, fmt.Errorf("while listing the devices of %q: %w", p.resource, err)
+	}
 	resp := &pluginapi.AllocateResponse{
 		ContainerResponses: make([]*pluginapi.ContainerAllocateResponse, 0, len(req.GetContainerRequests())),
 	}
 	for range req.GetContainerRequests() {
-		resp.ContainerResponses = append(resp.ContainerResponses, &pluginapi.ContainerAllocateResponse{
-			Devices: []*pluginapi.DeviceSpec{{
-				HostPath:      p.dev.Path,
-				ContainerPath: p.dev.Path,
-				// Read/write, but not mknod: the container is handed this node,
-				// not the ability to mint new ones.
+		devices := make([]*pluginapi.DeviceSpec, 0, len(paths))
+		for _, path := range paths {
+			devices = append(devices, &pluginapi.DeviceSpec{
+				HostPath:      path,
+				ContainerPath: path,
+				// Read/write, but not mknod: the container is handed these
+				// nodes, not the ability to mint new ones.
 				Permissions: "rw",
-			}},
-		})
+			})
+		}
+		resp.ContainerResponses = append(resp.ContainerResponses, &pluginapi.ContainerAllocateResponse{Devices: devices})
 	}
 	return resp, nil
 }
