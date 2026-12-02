@@ -134,62 +134,56 @@ func TestAllocateReturnsOnlyTheRequestedDevice(t *testing.T) {
 	}
 }
 
-// Only device-mapper devices named as slots are granted, each at its /dev/dm-N
-// node, and Allocate lists them again so slots made after startup are granted.
-func TestBlockVolumeSlotsAllocatesEverySlot(t *testing.T) {
-	sysBlock := t.TempDir()
-	addDM := func(dev, name string) {
-		t.Helper()
-		dir := filepath.Join(sysBlock, dev, "dm")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "name"), []byte(name+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	addDM("dm-0", "root-verity")
-	addDM("dm-1", BlockVolumeSlotPrefix+"0")
-	if err := os.MkdirAll(filepath.Join(sysBlock, "nvme0n1"), 0o755); err != nil {
+// writeDM fakes a device-mapper device named name as /sys/block/<dev>.
+func writeDM(t *testing.T, sysBlock, dev, name string) {
+	t.Helper()
+	dir := filepath.Join(sysBlock, dev, "dm")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	p := NewBlockVolumeSlots(sysBlock)
-
-	allocate := func() []string {
-		t.Helper()
-		resp, err := p.Allocate(context.Background(), &pluginapi.AllocateRequest{
-			ContainerRequests: []*pluginapi.ContainerAllocateRequest{{DevicesIds: []string{"ate-blk-0"}}},
-		})
-		if err != nil {
-			t.Fatalf("Allocate() error = %v", err)
-		}
-		var paths []string
-		for _, d := range resp.GetContainerResponses()[0].GetDevices() {
-			if d.GetHostPath() != d.GetContainerPath() || d.GetPermissions() != "rw" {
-				t.Errorf("device %+v, want the same path on both sides and rw", d)
-			}
-			paths = append(paths, d.GetHostPath())
-		}
-		return paths
-	}
-	if got, want := allocate(), []string{"/dev/dm-1"}; !slices.Equal(got, want) {
-		t.Errorf("Allocate() granted %q, want %q", got, want)
-	}
-	addDM("dm-2", BlockVolumeSlotPrefix+"1")
-	if got, want := allocate(), []string{"/dev/dm-1", "/dev/dm-2"}; !slices.Equal(got, want) {
-		t.Errorf("Allocate() after a new slot granted %q, want %q", got, want)
+	if err := os.WriteFile(filepath.Join(dir, "name"), []byte(name+"\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// A worker started on a node without slots must fail rather than start with
-// no grant.
-func TestBlockVolumeSlotsAllocateFailsWithoutSlots(t *testing.T) {
-	p := NewBlockVolumeSlots(t.TempDir())
-	_, err := p.Allocate(context.Background(), &pluginapi.AllocateRequest{
-		ContainerRequests: []*pluginapi.ContainerAllocateRequest{{DevicesIds: []string{"ate-blk-0"}}},
+func allocatedPaths(t *testing.T, p *Plugin) []string {
+	t.Helper()
+	resp, err := p.Allocate(context.Background(), &pluginapi.AllocateRequest{
+		ContainerRequests: []*pluginapi.ContainerAllocateRequest{{DevicesIds: []string{"kvm-0"}}},
 	})
-	if err == nil {
-		t.Error("Allocate() = nil error, want one for a node without slots")
+	if err != nil {
+		t.Fatalf("Allocate() error = %v", err)
+	}
+	var paths []string
+	for _, d := range resp.GetContainerResponses()[0].GetDevices() {
+		if d.GetHostPath() != d.GetContainerPath() || d.GetPermissions() != "rw" {
+			t.Errorf("device %+v, want the same path in the container, rw", d)
+		}
+		paths = append(paths, d.GetHostPath())
+	}
+	return paths
+}
+
+// A device that grants block volume slots hands out every slot on the node,
+// listed when the container starts, and only slots.
+func TestAllocateGrantsBlockVolumeSlots(t *testing.T) {
+	p := New(HostDevice{ResourceName: "ate.dev/kvm", Path: "/dev/kvm", BlockVolumeSlots: true})
+	p.sysBlock = t.TempDir()
+	if got := allocatedPaths(t, p); !slices.Equal(got, []string{"/dev/kvm"}) {
+		t.Errorf("without slots, Allocate() = %v, want only /dev/kvm", got)
+	}
+
+	writeDM(t, p.sysBlock, "dm-0", "vg-root")
+	writeDM(t, p.sysBlock, "dm-3", BlockVolumeSlotPrefix+"0")
+	writeDM(t, p.sysBlock, "dm-4", BlockVolumeSlotPrefix+"1")
+	if got := allocatedPaths(t, p); !slices.Equal(got, []string{"/dev/kvm", "/dev/dm-3", "/dev/dm-4"}) {
+		t.Errorf("Allocate() = %v, want /dev/kvm and both slots", got)
+	}
+
+	other := New(HostDevice{ResourceName: "ate.dev/other", Path: "/dev/other"})
+	other.sysBlock = p.sysBlock
+	if got := allocatedPaths(t, other); !slices.Equal(got, []string{"/dev/other"}) {
+		t.Errorf("a device without BlockVolumeSlots granted %v", got)
 	}
 }
 

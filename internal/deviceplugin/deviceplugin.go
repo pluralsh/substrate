@@ -53,18 +53,18 @@ const registerTimeout = 30 * time.Second
 // Both sides import these so the strings cannot drift apart.
 const (
 	// ResourceKVM grants /dev/kvm, which the micro-VM runtime needs to create a
-	// VM (cloud-hypervisor fails with EPERM on VmCreate without it).
+	// VM (cloud-hypervisor fails with EPERM on VmCreate without it), and the
+	// node's block volume slots, which it attaches BLOCK volumes from.
 	ResourceKVM = "ate.dev/kvm"
-
-	// ResourceBlockVolumeSlots grants every block volume slot on the node. A
-	// worker pool whose templates mount BLOCK external volumes requests it in
-	// its pod template. See BlockVolumeSlots.
-	ResourceBlockVolumeSlots = "ate.dev/block-volume-slots"
 )
 
 // BlockVolumeSlotPrefix starts the device-mapper name of every block volume
 // slot: ate-blk-0, ate-blk-1 and so on.
 const BlockVolumeSlotPrefix = "ate-blk-"
+
+// sysBlock lists the node's block devices. sysfs isn't namespaced by the
+// container runtime, so atelet's own /sys/block is the node's.
+const sysBlock = "/sys/block"
 
 // SandboxDevices are the host devices a sandbox runtime needs a grant for.
 // atelet advertises whichever of these exist on its node.
@@ -73,7 +73,7 @@ const BlockVolumeSlotPrefix = "ate-blk-"
 // micro-VM runtime also opens /dev/net/tun, but that is in the runtime's
 // default allow-list, so the worker gets it as an ordinary bind mount instead.
 var SandboxDevices = []HostDevice{
-	{ResourceName: ResourceKVM, Path: "/dev/kvm"},
+	{ResourceName: ResourceKVM, Path: "/dev/kvm", BlockVolumeSlots: true},
 }
 
 // HostDevice is a device node advertised to kubelet under ResourceName.
@@ -84,6 +84,10 @@ type HostDevice struct {
 	// Path is the device node, e.g. "/dev/kvm". It is exposed to the container
 	// at the same path.
 	Path string
+	// BlockVolumeSlots also grants the node's block volume slots (see
+	// BlockVolumeSlots). Riding on a resource workers already request spares
+	// them, and every node autoscaler, a resource of the slots' own.
+	BlockVolumeSlots bool
 }
 
 // Present reports whether the device node exists on the node as a character
@@ -146,13 +150,13 @@ func BlockVolumeSlots(sysBlock string) ([]string, error) {
 	return paths, nil
 }
 
-// Plugin serves the kubelet device plugin API for one resource.
+// Plugin serves the kubelet device plugin API for a single HostDevice.
 type Plugin struct {
 	pluginapi.UnimplementedDevicePluginServer
 
-	resource string
-	// paths returns the device nodes Allocate grants.
-	paths func() ([]string, error)
+	dev HostDevice
+	// sysBlock is where Allocate looks for block volume slots.
+	sysBlock string
 	// each socket is socketPrefix plus a random suffix
 	socketPrefix string
 	devices      []*pluginapi.Device
@@ -162,37 +166,19 @@ var _ pluginapi.DevicePluginServer = (*Plugin)(nil)
 
 // New builds a Plugin for dev. Call Run to serve it.
 func New(dev HostDevice) *Plugin {
-	return newPlugin(dev.ResourceName, filepath.Base(dev.Path), func() ([]string, error) {
-		return []string{dev.Path}, nil
-	})
-}
-
-// NewBlockVolumeSlots builds a Plugin that grants every block volume slot under
-// sysBlock (see BlockVolumeSlots), listed again at each Allocate.
-func NewBlockVolumeSlots(sysBlock string) *Plugin {
-	return newPlugin(ResourceBlockVolumeSlots, strings.TrimSuffix(BlockVolumeSlotPrefix, "-"), func() ([]string, error) {
-		paths, err := BlockVolumeSlots(sysBlock)
-		if err == nil && len(paths) == 0 {
-			err = errors.New("no block volume slots on this node")
-		}
-		return paths, err
-	})
-}
-
-func newPlugin(resource, idPrefix string, paths func() ([]string, error)) *Plugin {
 	devices := make([]*pluginapi.Device, 0, deviceCount)
 	for i := range deviceCount {
 		devices = append(devices, &pluginapi.Device{
-			ID:     fmt.Sprintf("%s-%d", idPrefix, i),
+			ID:     fmt.Sprintf("%s-%d", filepath.Base(dev.Path), i),
 			Health: pluginapi.Healthy,
 		})
 	}
 	return &Plugin{
-		resource: resource,
-		paths:    paths,
+		dev:      dev,
+		sysBlock: sysBlock,
 		// in the directory kubelet watches, named after the resource so two
 		// plugins never collide
-		socketPrefix: filepath.Join(pluginapi.DevicePluginPath, socketPrefix(resource)),
+		socketPrefix: filepath.Join(pluginapi.DevicePluginPath, socketPrefix(dev.ResourceName)),
 		devices:      devices,
 	}
 }
@@ -252,14 +238,14 @@ func (p *Plugin) Run(ctx context.Context) error {
 		srv, err := p.serveAndRegister(ctx)
 		if err != nil {
 			slog.ErrorContext(ctx, "Device plugin registration failed; retrying",
-				slog.String("resource", p.resource), slog.Any("err", err))
+				slog.String("resource", p.dev.ResourceName), slog.Any("err", err))
 			if !sleepCtx(ctx, 5*time.Second) {
 				break
 			}
 			continue
 		}
 		slog.InfoContext(ctx, "Device plugin registered",
-			slog.String("resource", p.resource))
+			slog.String("resource", p.dev.ResourceName), slog.String("device", p.dev.Path))
 
 		// stat after registering, so a Create already queued for this same
 		// socket (say, kubelet came up while we slept on a retry) is ignored
@@ -284,7 +270,7 @@ func (p *Plugin) serveAndRegister(ctx context.Context) (*grpc.Server, error) {
 	go func() {
 		if err := srv.Serve(lis); err != nil {
 			slog.ErrorContext(ctx, "Device plugin server stopped",
-				slog.String("resource", p.resource), slog.Any("err", err))
+				slog.String("resource", p.dev.ResourceName), slog.Any("err", err))
 		}
 	}()
 
@@ -310,10 +296,10 @@ func (p *Plugin) register(ctx context.Context, socket string) error {
 	_, err = pluginapi.NewRegistrationClient(conn).Register(ctx, &pluginapi.RegisterRequest{
 		Version:      pluginapi.Version,
 		Endpoint:     filepath.Base(socket),
-		ResourceName: p.resource,
+		ResourceName: p.dev.ResourceName,
 	})
 	if err != nil {
-		return fmt.Errorf("while registering %q with kubelet: %w", p.resource, err)
+		return fmt.Errorf("while registering %q with kubelet: %w", p.dev.ResourceName, err)
 	}
 	return nil
 }
@@ -332,7 +318,7 @@ func (p *Plugin) waitForKubeletRestart(ctx context.Context, watcher *fsnotify.Wa
 			}
 			if kubeletRestarted(event, pluginapi.KubeletSocket, registered) {
 				slog.InfoContext(ctx, "Kubelet restarted; re-registering device plugin",
-					slog.String("resource", p.resource))
+					slog.String("resource", p.dev.ResourceName))
 				return
 			}
 		case err, ok := <-watcher.Errors:
@@ -340,7 +326,7 @@ func (p *Plugin) waitForKubeletRestart(ctx context.Context, watcher *fsnotify.Wa
 				return
 			}
 			slog.ErrorContext(ctx, "Device plugin socket watch error",
-				slog.String("resource", p.resource), slog.Any("err", err))
+				slog.String("resource", p.dev.ResourceName), slog.Any("err", err))
 		}
 	}
 }
@@ -378,13 +364,22 @@ func (p *Plugin) ListAndWatch(_ *pluginapi.Empty, stream pluginapi.DevicePlugin_
 	return nil
 }
 
-// Allocate returns the resource's device nodes for each requested container.
-// Kubelet turns each DeviceSpec into a device node plus a matching cgroup
-// allow, so the container gets these devices and no other.
-func (p *Plugin) Allocate(_ context.Context, req *pluginapi.AllocateRequest) (*pluginapi.AllocateResponse, error) {
-	paths, err := p.paths()
-	if err != nil {
-		return nil, fmt.Errorf("while listing the devices of %q: %w", p.resource, err)
+// Allocate returns the device node, and the block volume slots if the device
+// grants them, for each requested container. Kubelet turns each DeviceSpec into
+// a device node plus a matching cgroup allow, so the container gets these
+// devices and no other.
+func (p *Plugin) Allocate(ctx context.Context, req *pluginapi.AllocateRequest) (*pluginapi.AllocateResponse, error) {
+	paths := []string{p.dev.Path}
+	if p.dev.BlockVolumeSlots {
+		// Listed at each Allocate, as node setup may create the slots after
+		// atelet starts.
+		slots, err := BlockVolumeSlots(p.sysBlock)
+		if err != nil {
+			// The sandbox still runs everything but BLOCK volumes.
+			slog.ErrorContext(ctx, "Listing block volume slots failed; granting none",
+				slog.String("resource", p.dev.ResourceName), slog.Any("err", err))
+		}
+		paths = append(paths, slots...)
 	}
 	resp := &pluginapi.AllocateResponse{
 		ContainerResponses: make([]*pluginapi.ContainerAllocateResponse, 0, len(req.GetContainerRequests())),

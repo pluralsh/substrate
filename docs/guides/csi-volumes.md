@@ -110,15 +110,7 @@ volumes:
 
 With `volumeMode: EXTERNAL_VOLUME_MODE_BLOCK`, Substrate asks the driver for a raw block device and the microVM runtime attaches it to the guest as a virtio-blk disk. The guest mounts it as ext4, so the host page cache and virtio-fs stay out of the volume's I/O. gVisor workers reject block volumes.
 
-The driver's node plugin publishes the device by bind-mounting a device node onto the target path. The worker runs unprivileged, and the container runtime only lets it open devices kubelet granted it at startup, so the node plugin can't hand it a disk attached later directly. Instead the node keeps block volume slots: device-mapper devices named `ate-blk-0`, `ate-blk-1` and so on, created with an `error` table before atelet and the workers start. atelet advertises them as `ate.dev/block-volume-slots`, and a worker pool for these templates requests it in its pod template:
-
-```yaml
-spec:
-  template:
-    resources:
-      limits:
-        ate.dev/block-volume-slots: "1"
-```
+The driver's node plugin publishes the device by bind-mounting a device node onto the target path. The worker runs unprivileged, and the container runtime only lets it open devices kubelet granted it at startup, so the node plugin can't hand it a disk attached later directly. Instead the node keeps block volume slots: device-mapper devices named `ate-blk-0`, `ate-blk-1` and so on, created with an `error` table before the workers start. atelet grants every slot along with `/dev/kvm` to each microVM worker, which already requests `ate.dev/kvm`, so neither the worker pool nor a node autoscaler needs to know about them. A worker started before the slots existed has none, and has to be restarted.
 
 The node plugin publishes a volume by loading a free slot's table with a `linear` target over the disk and bind-mounting the slot's `/dev/dm-N` node. It loads the `error` table again when it unstages the volume. A table reload keeps the device number, so the worker's grant still covers the slot. The driver formats a blank disk as ext4 itself.
 
