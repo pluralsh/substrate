@@ -125,7 +125,7 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 	outActor := proto.CloneOf(inActor)
 	outActor.Status = &ateapi.ActorStatus{
 		State:           ateapi.ActorState_ACTOR_STATE_SUSPENDED,
-		ExternalVolumes: externalVolumesStatus(initVols),
+		ExternalVolumes: externalVolumesStatus(nil, initVols),
 	}
 	if sourceTag != nil {
 		// The Actor starts out borrowing the tag's snapshot rather than

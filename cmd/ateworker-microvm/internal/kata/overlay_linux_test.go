@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"testing"
 
+	"go.ate.dev/substrate/internal/ocispec"
 	"go.ate.dev/substrate/internal/roottest"
 	"golang.org/x/sys/unix"
 )
@@ -254,5 +255,31 @@ func TestUpperDiskMount(t *testing.T) {
 	}
 	if _, err := UpperDiskMount(MaxUpperDisks, "c_db"); err == nil {
 		t.Errorf("UpperDiskMount(%d) = nil error, want one", MaxUpperDisks)
+	}
+}
+
+func TestSandboxStoragesMountsBlockVolumesAfterUpperDisks(t *testing.T) {
+	upper, err := UpperDiskMount(0, "c_web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vol, err := BlockVolumeMount(1, "home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vol.Device != "/dev/vdb" || vol.MountPoint != ocispec.GuestBlockVolumeDir("home") || vol.Fstype != "ext4" {
+		t.Errorf("BlockVolumeMount(1) = %+v", vol)
+	}
+	storages := sandboxStorages(CreateSandboxOpts{UpperDisks: []UpperDisk{upper}, VolumeDisks: []UpperDisk{vol}})
+	var got []string
+	for _, s := range storages {
+		got = append(got, s.GetSource()+" "+s.GetMountPoint())
+	}
+	want := []string{FsTag + " " + guestSharedDir, "/dev/vda /run/kata-containers/upper/c_web", "/dev/vdb " + ocispec.GuestBlockVolumeDir("home")}
+	if !slices.Equal(got, want) {
+		t.Errorf("sandbox storages = %q, want %q", got, want)
+	}
+	if _, err := BlockVolumeMount(MaxUpperDisks, "home"); err == nil {
+		t.Errorf("BlockVolumeMount(%d) = nil error, want one", MaxUpperDisks)
 	}
 }

@@ -35,6 +35,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -430,6 +431,9 @@ type CreateSandboxOpts struct {
 	Hostname  string
 	// UpperDisks are mounted with the sandbox (see UpperDiskMount).
 	UpperDisks []UpperDisk
+	// VolumeDisks are block CSI volumes, mounted after UpperDisks (see
+	// BlockVolumeMount).
+	VolumeDisks []UpperDisk
 }
 
 // CreateSandboxForActor creates the guest sandbox with the kataShared virtio-fs mount
@@ -460,7 +464,7 @@ func sandboxStorages(opts CreateSandboxOpts) []*agentpb.Storage {
 		Options:    []string{"nodev"},
 		MountPoint: guestSharedDir,
 	}}
-	for _, d := range opts.UpperDisks {
+	for _, d := range slices.Concat(opts.UpperDisks, opts.VolumeDisks) {
 		storages = append(storages, &agentpb.Storage{
 			Driver:     virtioFSDriver,
 			Source:     d.Device,
@@ -537,9 +541,9 @@ type UpperDisk struct {
 }
 
 // UpperDiskMount returns the sandbox mount for cid's upper disk, the
-// device-th virtio-blk disk in the VM config. Upper disks are the VM's only
-// virtio-blk devices and probe in config order, so the index names the
-// device. noinit_itable skips zeroing the lazily initialized inode tables.
+// device-th virtio-blk disk in the VM config. Upper disks come first among the
+// VM's virtio-blk devices, block volumes after them, and they probe in config
+// order, so the index names the device. noinit_itable skips zeroing the lazily initialized inode tables.
 // discard frees the host blocks of deleted files, so the image a snapshot
 // ships holds only live data.
 func UpperDiskMount(device int, cid string) (UpperDisk, error) {
@@ -551,6 +555,22 @@ func UpperDiskMount(device int, cid string) (UpperDisk, error) {
 		Fstype:     "ext4",
 		Options:    []string{"noinit_itable", "discard"},
 		MountPoint: guestContainerBase + "upper/" + cid,
+	}, nil
+}
+
+// BlockVolumeMount returns the sandbox mount for the block CSI volume name,
+// the device-th virtio-blk disk in the VM config, which follows the upper
+// disks. The containers bind it from ocispec.GuestBlockVolumeDir. nodev like
+// the share; setuid binaries on it work, as on every other volume.
+func BlockVolumeMount(device int, name string) (UpperDisk, error) {
+	if device < 0 || device >= MaxUpperDisks {
+		return UpperDisk{}, fmt.Errorf("block volume %q would be disk %d: a microVM has at most %d disks", name, device, MaxUpperDisks)
+	}
+	return UpperDisk{
+		Device:     "/dev/vd" + string(rune('a'+device)),
+		Fstype:     "ext4",
+		Options:    []string{"discard", "nodev"},
+		MountPoint: ocispec.GuestBlockVolumeDir(name),
 	}, nil
 }
 

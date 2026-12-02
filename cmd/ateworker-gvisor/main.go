@@ -670,6 +670,19 @@ func validateFidelity(fidelity ateworkerpb.SnapshotFidelity) error {
 	return resources.ToAPIError(errs)
 }
 
+// rejectBlockVolumes fails a request that mounts a block CSI volume: gVisor
+// has no block device to attach it as.
+func rejectBlockVolumes(containers []*ateworkerpb.Container) error {
+	for _, c := range containers {
+		for _, m := range c.GetExternalVolumeMounts() {
+			if m.GetBlock() {
+				return apierror.FailedPrecondition("container %q mounts block volume %q, which gVisor sandboxes do not support", c.GetName(), m.GetName())
+			}
+		}
+	}
+	return nil
+}
+
 func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.RunWorkloadRequest) (resp *ateworkerpb.RunWorkloadResponse, retErr error) {
 	if err := ateworkervalidation.ValidateRunWorkloadRequest(ctx, req); err != nil {
 		return nil, err
@@ -679,6 +692,9 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		return nil, err
 	}
 	if err := validateRunscPath(req.GetActorUid(), req.GetActorDirs(), req.GetRunscPath()); err != nil {
+		return nil, err
+	}
+	if err := rejectBlockVolumes(req.GetSpec().GetContainers()); err != nil {
 		return nil, err
 	}
 	if !s.locks.Lock(ctx, req.GetActorUid()) {
@@ -1121,6 +1137,9 @@ func cleanupContainers(ctx context.Context, rcmd containerRuntime, containers []
 
 func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb.RestoreWorkloadRequest) (resp *ateworkerpb.RestoreWorkloadResponse, retErr error) {
 	if err := ateworkervalidation.ValidateRestoreWorkloadRequest(ctx, req); err != nil {
+		return nil, err
+	}
+	if err := rejectBlockVolumes(req.GetSpec().GetContainers()); err != nil {
 		return nil, err
 	}
 	epoch, err := s.epoch.Require()

@@ -43,6 +43,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -254,11 +255,12 @@ func sandboxUpperDisks(ctrs []actorContainer, mounts map[string]*kata.UpperDisk)
 	return out
 }
 
-// checkUpperDiskSupport rejects booting with upper disks when the guest does
-// not run the agent as PID 1, which powerOffGuest needs to sync them.
+// checkUpperDiskSupport rejects booting with upper disks or block volumes when
+// the guest does not run the agent as PID 1, which powerOffGuest needs to sync
+// them.
 func checkUpperDiskSupport(disks []ch.DiskConfig, agentIsInit bool) error {
 	if len(disks) > 0 && !agentIsInit {
-		return errors.New("rootfs upper disks require cloud-hypervisor >= 53.0 (kata-agent as PID 1)")
+		return errors.New("rootfs upper disks and block volumes require cloud-hypervisor >= 53.0 (kata-agent as PID 1)")
 	}
 	return nil
 }
@@ -474,8 +476,9 @@ func powerOffGuest(ctx context.Context, vsockPath string, client *ch.Client, ra 
 }
 
 // rewriteUpperDiskPaths points the upper disks in a snapshot config at
-// upperBase and reports whether it changed any.
-func rewriteUpperDiskPaths(cfg map[string]any, cfgPath, upperBase string) (bool, error) {
+// upperBase, and the disks of blockVolumes at extDir, and reports whether it
+// changed any.
+func rewriteUpperDiskPaths(cfg map[string]any, cfgPath, upperBase, extDir string, blockVolumes []string) (bool, error) {
 	var disks []any
 	if v, ok := cfg["disks"]; ok {
 		if disks, ok = v.([]any); !ok {
@@ -489,10 +492,13 @@ func rewriteUpperDiskPaths(cfg map[string]any, cfgPath, upperBase string) (bool,
 			return false, fmt.Errorf("snapshot config %q has a malformed disk", cfgPath)
 		}
 		p, _ := dm["path"].(string)
-		if !strings.HasSuffix(p, upperDiskSuffix) {
-			return false, fmt.Errorf("snapshot config %q has disk %q, which is not an upper disk", cfgPath, p)
+		base := upperBase
+		if slices.Contains(blockVolumes, filepath.Base(p)) {
+			base = extDir
+		} else if !strings.HasSuffix(p, upperDiskSuffix) {
+			return false, fmt.Errorf("snapshot config %q has disk %q, which is neither an upper disk nor a block volume", cfgPath, p)
 		}
-		if want := filepath.Join(upperBase, filepath.Base(p)); want != p {
+		if want := filepath.Join(base, filepath.Base(p)); want != p {
 			dm["path"] = want
 			changed = true
 		}

@@ -20,6 +20,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
@@ -445,6 +446,69 @@ func TestPlugin_MountVolume(t *testing.T) {
 	err = plugin.MountVolume(ctx, volume.MountVolumeRequest{VolumeID: "test-vol-2", TargetPath: targetPath})
 	if err != nil {
 		t.Errorf("MountVolume should have succeeded when NodeStageVolume is unimplemented, got: %v", err)
+	}
+}
+
+// A block volume names the Block access type on every call, or a driver that
+// checks it would publish a filesystem the worker cannot attach.
+func TestPlugin_BlockVolumeNamesBlockAccess(t *testing.T) {
+	var accessTypes []string
+	record := func(c *csi.VolumeCapability) {
+		if c.GetBlock() != nil {
+			accessTypes = append(accessTypes, "block")
+		} else {
+			accessTypes = append(accessTypes, "mount")
+		}
+	}
+	driver := &mockCSIDriver{
+		createVolumeFunc: func(ctx context.Context, req *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
+			record(req.GetVolumeCapabilities()[0])
+			return &csi.CreateVolumeResponse{Volume: &csi.Volume{VolumeId: "vol"}}, nil
+		},
+		controllerPublishVolumeFunc: func(ctx context.Context, req *csi.ControllerPublishVolumeRequest) (*csi.ControllerPublishVolumeResponse, error) {
+			record(req.GetVolumeCapability())
+			return &csi.ControllerPublishVolumeResponse{}, nil
+		},
+		nodeStageVolumeFunc: func(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
+			record(req.GetVolumeCapability())
+			return &csi.NodeStageVolumeResponse{}, nil
+		},
+		nodePublishVolumeFunc: func(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
+			record(req.GetVolumeCapability())
+			return &csi.NodePublishVolumeResponse{}, nil
+		},
+	}
+	endpoint, cleanup := startMockCSIDriver(t, driver)
+	defer cleanup()
+	client, err := NewCSIClient(endpoint, nil)
+	if err != nil {
+		t.Fatalf("failed to create CSI client: %v", err)
+	}
+	defer client.Close()
+	plugin := NewPlugin(client)
+	plugin.stagingDirPrefix = t.TempDir()
+	ctx := context.Background()
+	plugin.InitControllerCapabilities(ctx)
+	plugin.InitNodeCapabilities(ctx)
+
+	for _, block := range []bool{false, true} {
+		accessTypes = nil
+		if _, err := plugin.CreateVolume(ctx, volume.CreateVolumeRequest{Name: "v", CapacityBytes: 1, Block: block}); err != nil {
+			t.Fatalf("CreateVolume: %v", err)
+		}
+		if _, err := plugin.AttachVolume(ctx, volume.AttachVolumeRequest{VolumeID: "vol", Node: "n", Block: block}); err != nil {
+			t.Fatalf("AttachVolume: %v", err)
+		}
+		if err := plugin.MountVolume(ctx, volume.MountVolumeRequest{VolumeID: "vol", TargetPath: filepath.Join(t.TempDir(), "dev"), Block: block}); err != nil {
+			t.Fatalf("MountVolume: %v", err)
+		}
+		want := "mount"
+		if block {
+			want = "block"
+		}
+		if wantAll := []string{want, want, want, want}; !slices.Equal(accessTypes, wantAll) {
+			t.Errorf("block=%v: access types = %q, want %q", block, accessTypes, wantAll)
+		}
 	}
 }
 

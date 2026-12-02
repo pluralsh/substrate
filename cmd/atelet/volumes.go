@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 
 	"go.ate.dev/substrate/cmd/atelet/internal/ateletpath"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
@@ -41,10 +42,15 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 			continue
 		}
 		hostPath := ateletpath.ExternalVolumeHostPath(actorUID, vol.GetName())
-		if err := os.MkdirAll(hostPath, 0o750); err != nil {
-			return fmt.Errorf("failed to create mount point %q: %w", hostPath, err)
+		// A block volume's target is a file, which CSI has the driver create.
+		mountPoint := hostPath
+		if ext.GetBlock() {
+			mountPoint = filepath.Dir(hostPath)
 		}
-		slog.InfoContext(ctx, "Mounting volume", slog.String("volume_id", ext.GetStorageVolumeId()), slog.String("host_path", hostPath), slog.String("volume_type", ext.GetVolumeType()))
+		if err := os.MkdirAll(mountPoint, 0o750); err != nil {
+			return fmt.Errorf("failed to create mount point %q: %w", mountPoint, err)
+		}
+		slog.InfoContext(ctx, "Mounting volume", slog.String("volume_id", ext.GetStorageVolumeId()), slog.String("host_path", hostPath), slog.String("volume_type", ext.GetVolumeType()), slog.Bool("block", ext.GetBlock()))
 		plugin, err := s.getPlugin(ctx, ext.GetVolumeType())
 		if err != nil {
 			return fmt.Errorf("failed to get volume plugin for %q: %w", ext.GetVolumeType(), err)
@@ -54,6 +60,7 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 			TargetPath:     hostPath,
 			VolumeContext:  ext.GetVolumeContext(),
 			PublishContext: ext.GetPublishContext(),
+			Block:          ext.GetBlock(),
 		}); err != nil {
 			return fmt.Errorf("failed to mount volume %q to %q: %w", ext.GetStorageVolumeId(), hostPath, err)
 		}

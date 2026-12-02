@@ -173,7 +173,7 @@ func (p *Plugin) CreateVolume(ctx context.Context, req volume.CreateVolumeReques
 		CapacityRange: &csi.CapacityRange{
 			RequiredBytes: req.CapacityBytes,
 		},
-		VolumeCapabilities: getStandardCapabilities(),
+		VolumeCapabilities: []*csi.VolumeCapability{volumeCapability(req.Block)},
 		Parameters:         req.Parameters,
 	}
 	if req.SourceSnapshotID != "" {
@@ -252,7 +252,7 @@ func (p *Plugin) AttachVolume(ctx context.Context, req volume.AttachVolumeReques
 	csiReq := &csi.ControllerPublishVolumeRequest{
 		VolumeId:         req.VolumeID,
 		NodeId:           req.Node,
-		VolumeCapability: getStandardCapabilities()[0], // Use primary capability
+		VolumeCapability: volumeCapability(req.Block),
 		Readonly:         false,
 	}
 
@@ -404,7 +404,7 @@ func (p *Plugin) MountVolume(ctx context.Context, req volume.MountVolumeRequest)
 		VolumeId:          req.VolumeID,
 		StagingTargetPath: stagingPath,
 		TargetPath:        req.TargetPath,
-		VolumeCapability:  getStandardCapabilities()[0],
+		VolumeCapability:  volumeCapability(req.Block),
 		Readonly:          false,
 		VolumeContext:     req.VolumeContext,
 		PublishContext:    req.PublishContext,
@@ -431,7 +431,7 @@ func (p *Plugin) stageVolume(ctx context.Context, req volume.MountVolumeRequest)
 	csiReq := &csi.NodeStageVolumeRequest{
 		VolumeId:          req.VolumeID,
 		StagingTargetPath: stagingPath,
-		VolumeCapability:  getStandardCapabilities()[0], // Use primary capability
+		VolumeCapability:  volumeCapability(req.Block),
 		VolumeContext:     req.VolumeContext,
 		PublishContext:    req.PublishContext,
 	}
@@ -496,20 +496,23 @@ func removeStagingDir(ctx context.Context, stagingPath string) {
 	}
 }
 
-// Helper to provide standard capabilities for general volume operations.
+// volumeCapability is the capability every call for a volume names: a mounted
+// filesystem, or a raw block device when block is set.
 // TODO: Support and expose different volume access modes (e.g. ReadWriteMany, ReadOnlyMany)
 // instead of hardcoding SingleNodeWriter.
-func getStandardCapabilities() []*csi.VolumeCapability {
-	return []*csi.VolumeCapability{
-		{
-			AccessMode: &csi.VolumeCapability_AccessMode{
-				Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
-			},
-			AccessType: &csi.VolumeCapability_Mount{
-				Mount: &csi.VolumeCapability_MountVolume{},
-			},
+func volumeCapability(block bool) *csi.VolumeCapability {
+	c := &csi.VolumeCapability{
+		AccessMode: &csi.VolumeCapability_AccessMode{
+			Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
+		},
+		AccessType: &csi.VolumeCapability_Mount{
+			Mount: &csi.VolumeCapability_MountVolume{},
 		},
 	}
+	if block {
+		c.AccessType = &csi.VolumeCapability_Block{Block: &csi.VolumeCapability_BlockVolume{}}
+	}
+	return c
 }
 
 // CSIDriverConfigGetter provides access to retrieve a CSIDriverConfig by name.

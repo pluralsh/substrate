@@ -176,16 +176,19 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	tPause := time.Now()
 	dPrep = tPause.Sub(tStart)
 	// A ROOTFS restore boots a fresh guest on the upper disks, so the guest
-	// syncs them and powers off instead of pausing (powerOffGuest).
+	// syncs them and powers off instead of pausing (powerOffGuest). Block
+	// volumes outlive every checkpoint, so below MEMORY the guest syncs them
+	// too: the page cache it would otherwise drop is their only copy.
 	var pauseErr error
-	if !poweredOff && scope == ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS {
-		for _, name := range containerNames(req.GetSpec().GetContainers()) {
-			if hasUpperDisk(rootfsUpperDir(actorDirs), name) {
-				pauseErr = powerOffGuest(ctx, kata.VsockSocketPath(actorUID), client, ra)
-				poweredOff = true
-				break
-			}
-		}
+	syncDisks := scope == ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS && slices.ContainsFunc(containerNames(req.GetSpec().GetContainers()), func(name string) bool {
+		return hasUpperDisk(rootfsUpperDir(actorDirs), name)
+	})
+	if scope != ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY && len(blockVolumeNames(req.GetSpec().GetContainers())) > 0 {
+		syncDisks = true
+	}
+	if !poweredOff && syncDisks {
+		pauseErr = powerOffGuest(ctx, kata.VsockSocketPath(actorUID), client, ra)
+		poweredOff = true
 	}
 	if !poweredOff {
 		if err := client.Pause(ctx); err != nil {

@@ -417,6 +417,12 @@ message VolumeMount {
   // +k8s:maxLength=4096
   // +k8s:customValidation # clean absolute path, not /dev, outside /dev/pts, /proc and /sys
   string mount_path = 2;
+  // block is set on an external volume that atelet published as a raw block
+  // device at <external_volume_mounts_dir>/<name> rather than a mounted
+  // directory.
+  //
+  // +k8s:optional
+  bool block = 3;
 }
 
 // WakeupProbe describes how to check that a container is ready to serve.

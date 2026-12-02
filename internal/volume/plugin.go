@@ -30,6 +30,9 @@ type CreateVolumeRequest struct {
 	// provisions an empty volume. The snapshot must belong to the same driver:
 	// a handle means nothing to any other one.
 	SourceSnapshotID string
+	// Block provisions the volume for raw block access instead of a mounted
+	// filesystem.
+	Block bool
 }
 
 // CreateVolumeResponse describes a provisioned volume.
@@ -54,6 +57,8 @@ type AttachVolumeRequest struct {
 	VolumeID string
 	// Node is the node to attach the volume to.
 	Node string
+	// Block attaches the volume for raw block access.
+	Block bool
 }
 
 // AttachVolumeResponse describes a completed attachment.
@@ -69,13 +74,17 @@ type AttachVolumeResponse struct {
 type MountVolumeRequest struct {
 	// VolumeID is the ID assigned by the storage system at creation.
 	VolumeID string
-	// TargetPath is the host path to mount the volume at.
+	// TargetPath is the host path to mount the volume at. For a Block
+	// volume it is a file the driver binds the device to, which the driver
+	// creates; its parent directory must exist.
 	TargetPath string
 	// VolumeContext is the metadata returned when the volume was created.
 	VolumeContext map[string]string
 	// PublishContext is the metadata returned when the volume was attached to
 	// this node. It is empty for drivers that do not implement attachment.
 	PublishContext map[string]string
+	// Block publishes the raw block device instead of a mounted filesystem.
+	Block bool
 }
 
 // CreateSnapshotRequest describes a snapshot to take.

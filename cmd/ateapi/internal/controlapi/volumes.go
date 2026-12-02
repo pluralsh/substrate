@@ -30,12 +30,34 @@ import (
 )
 
 // externalVolumesStatus wraps vols for ActorStatus, leaving the field unset
-// when the actor has no external volumes.
-func externalVolumesStatus(vols []*ateapi.ExternalVolumeStatus) *ateapi.ExternalVolumes {
+// when the actor has no external volumes. It keeps the rest of prev.
+func externalVolumesStatus(prev *ateapi.ExternalVolumes, vols []*ateapi.ExternalVolumeStatus) *ateapi.ExternalVolumes {
 	if len(vols) == 0 {
 		return nil
 	}
-	return &ateapi.ExternalVolumes{Volumes: vols}
+	return &ateapi.ExternalVolumes{Volumes: vols, BlockUsedAfterGeneration: prev.GetBlockUsedAfterGeneration()}
+}
+
+// isBlockVolume reports whether the template's external volume name is in
+// BLOCK mode.
+func isBlockVolume(template *ateapi.ActorTemplate, name string) bool {
+	for _, vol := range template.GetVolumes() {
+		if vol.GetName() == name {
+			return vol.GetExternal().GetTemplate().GetVolumeMode() == ateapi.ExternalVolumeMode_EXTERNAL_VOLUME_MODE_BLOCK
+		}
+	}
+	return false
+}
+
+// mountsBlockVolumes reports whether the template's containers mount a BLOCK
+// external volume.
+func mountsBlockVolumes(template *ateapi.ActorTemplate) bool {
+	for _, vol := range template.GetVolumes() {
+		if isBlockVolume(template, vol.GetName()) && isVolumeMounted(vol.GetName(), template) {
+			return true
+		}
+	}
+	return false
 }
 
 // initialExternalVolumes constructs the actor's volume objects before volume
@@ -124,6 +146,7 @@ func createActorVolumes(ctx context.Context, registry VolumePluginRegistry, scLi
 			Name:          actVolID,
 			CapacityBytes: specVol.GetExternal().GetTemplate().GetCapacityBytes(),
 			Parameters:    sc.Parameters,
+			Block:         isBlockVolume(template, volName),
 		})
 		if volErr != nil {
 			return resultVolumes, apierror.Internal("failed to create volume %q: %v", specVol.GetName(), volErr)

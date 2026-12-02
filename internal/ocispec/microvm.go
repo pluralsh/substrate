@@ -41,6 +41,13 @@ const (
 	ShareVolumes    = "volumes"
 )
 
+// guestBlockVolumesDir is where the guest mounts block CSI volumes, outside
+// the share.
+const guestBlockVolumesDir = "/run/kata-containers/block-volumes"
+
+// GuestBlockVolumeDir is where the guest mounts the block CSI volume name.
+func GuestBlockVolumeDir(name string) string { return path.Join(guestBlockVolumesDir, name) }
+
 // GuestContainerID returns the kata container ID for a container name.
 //
 // kata requires IDs of at least two characters, and a name can be one.
@@ -62,6 +69,9 @@ type MicroVMOptions struct {
 	// kernel stays the boundary: the actor owns its whole VM. The caller must
 	// check that the worker allows privileged actors.
 	Privileged bool
+	// BlockVolumes names the external volumes the guest mounts from a
+	// virtio-blk disk at GuestBlockVolumeDir rather than the share.
+	BlockVolumes []string
 }
 
 // ShapeMicroVM repoints volume bind mounts to guest share paths, applies
@@ -75,7 +85,7 @@ func ShapeMicroVM(spec *specs.Spec, o MicroVMOptions) error {
 		if m.Type != "bind" {
 			continue
 		}
-		src, err := guestVolumeSource(m.Source, o.ActorDirs, o.ContainerName)
+		src, err := guestVolumeSource(m.Source, o.ActorDirs, o.ContainerName, o.BlockVolumes)
 		if err != nil {
 			return fmt.Errorf("mount %q: %w", m.Destination, err)
 		}
@@ -191,7 +201,10 @@ func mergeKataResources(from *specs.LinuxResources) *specs.LinuxResources {
 }
 
 // guestVolumeSource maps a volume's host directory to its guest path.
-func guestVolumeSource(hostPath string, actorDirs *ateworkerpb.ActorDirs, containerName string) (string, error) {
+func guestVolumeSource(hostPath string, actorDirs *ateworkerpb.ActorDirs, containerName string, blockVolumes []string) (string, error) {
+	if name, ok := strings.CutPrefix(hostPath, actorDirs.GetExternalVolumeMountsDir()+"/"); ok && slices.Contains(blockVolumes, name) {
+		return GuestBlockVolumeDir(name), nil
+	}
 	for _, staged := range []struct{ host, guest string }{
 		{actorDirs.GetDurableDirVolumeMountsDir(), path.Join(GuestSharedDir, ShareDurable)},
 		{actorDirs.GetExternalVolumeMountsDir(), path.Join(GuestSharedDir, ShareCSI)},

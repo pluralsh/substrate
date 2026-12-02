@@ -222,6 +222,26 @@ func TestShapeMicroVM_VolumesAreNodev(t *testing.T) {
 	}
 }
 
+// A block volume is mounted in the guest from its disk, not served by the
+// share, so its bind comes from the guest mount.
+func TestShapeMicroVM_BlockVolumeBindsFromGuestMount(t *testing.T) {
+	spec := Build(parityOptions)
+	if err := ShapeMicroVM(spec, MicroVMOptions{ActorDirs: parityActorDirs, ContainerName: "app", BlockVolumes: []string{"csi"}}); err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(spec.Mounts, func(m specs.Mount) bool { return m.Destination == "/mnt/csi" })
+	if i < 0 {
+		t.Fatal("no mount at /mnt/csi")
+	}
+	if got, want := spec.Mounts[i].Source, GuestBlockVolumeDir("csi"); got != want {
+		t.Errorf("block volume source = %q, want %q", got, want)
+	}
+	j := slices.IndexFunc(spec.Mounts, func(m specs.Mount) bool { return m.Destination == "/var/data" })
+	if got, want := spec.Mounts[j].Source, GuestSharedDir+"/"+ShareDurable+"/data"; got != want {
+		t.Errorf("durable volume source = %q, want %q", got, want)
+	}
+}
+
 func TestShapeMicroVM_AllowsPingWithoutNetRaw(t *testing.T) {
 	const key = "net.ipv4.ping_group_range"
 	spec := Build(Options{Container: &ateworkerpb.Container{ContainerSpec: &ateworkerpb.ContainerSpec{Args: []string{"/app"}}}})

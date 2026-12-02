@@ -141,7 +141,18 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 	}
 	defer release()
 
-	fidelity, err := restorableFidelity(ctx, req.GetFidelity(), req.GetActorDirs().GetRestoreDir(), containerNames(req.GetSpec().GetContainers()))
+	want := req.GetFidelity()
+	if want == ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY {
+		ok, err := memorySnapshotHasBlockVolumes(req.GetActorDirs().GetRestoreDir(), blockVolumeNames(req.GetSpec().GetContainers()))
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			slog.WarnContext(ctx, "Restoring at ROOTFS: the MEMORY snapshot has no disk for one of the actor's block volumes")
+			want = ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS
+		}
+	}
+	fidelity, err := restorableFidelity(ctx, want, req.GetActorDirs().GetRestoreDir(), containerNames(req.GetSpec().GetContainers()))
 	if err != nil {
 		return nil, err
 	}
@@ -290,7 +301,7 @@ func (s *AteWorkerService) restoreMemoryFidelity(ctx context.Context, p actorBoo
 	// Repoint the snapshot's per-actor paths to this actor's: its VMDir
 	// sockets and files, and the kernel and guest image atelet staged under
 	// this actor's own directory.
-	if err := rewriteSnapshotPaths(restoreDir, actorUID, kernel, image, rootfsUpperDir(p.actorDirs)); err != nil {
+	if err := rewriteSnapshotPaths(restoreDir, actorUID, kernel, image, rootfsUpperDir(p.actorDirs), p.actorDirs.GetExternalVolumeMountsDir(), blockVolumeNames(p.containers)); err != nil {
 		return fmt.Errorf("while rewriting snapshot paths: %w", err)
 	}
 	srcID := actorUID
@@ -649,8 +660,9 @@ func restoreGuestReadyError(ctx context.Context, step string, err error) error {
 // with the actor, so the source actor's copies may be gone. How atelet
 // identifies the runtime (asset URLs today, a SandboxConfig hash later)
 // changes none of this. Upper disks (rootfsdisk.go) are in the actor's
-// upper dir, upperBase, so they are repointed too.
-func rewriteSnapshotPaths(snapshotDir, id, kernel, image, upperBase string) error {
+// upper dir, upperBase, and block volumes' devices in extDir, so they are
+// repointed too.
+func rewriteSnapshotPaths(snapshotDir, id, kernel, image, upperBase, extDir string, blockVolumes []string) error {
 	cfgPath := filepath.Join(snapshotDir, "config.json")
 	b, err := os.ReadFile(cfgPath)
 	if err != nil {
@@ -741,7 +753,7 @@ func rewriteSnapshotPaths(snapshotDir, id, kernel, image, upperBase string) erro
 	if !guestImage {
 		return fmt.Errorf("snapshot config %q has no %q pmem device", cfgPath, guestImagePmemID)
 	}
-	disksChanged, err := rewriteUpperDiskPaths(cfg, cfgPath, upperBase)
+	disksChanged, err := rewriteUpperDiskPaths(cfg, cfgPath, upperBase, extDir, blockVolumes)
 	if err != nil {
 		return err
 	}

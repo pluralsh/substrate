@@ -214,7 +214,7 @@ func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resou
 	// paths persist the same field.
 	updatePrecondition := store.PreconditionFrom(actor)
 	persistVolumes := func(toUpdate *ateapi.Actor) error {
-		toUpdate.Status.ExternalVolumes = externalVolumesStatus(volumes)
+		toUpdate.Status.ExternalVolumes = externalVolumesStatus(toUpdate.GetStatus().GetExternalVolumes(), volumes)
 		return nil
 	}
 	if createErr != nil {
@@ -697,7 +697,7 @@ func (w *ActorWorkflow) ensureVolumesAttached(ctx context.Context, actor *ateapi
 		if err != nil {
 			return nil, fmt.Errorf("failed to get volume plugin for %q: %w", vol.GetVolumeType(), err)
 		}
-		resp, err := plugin.AttachVolume(ctx, volume.AttachVolumeRequest{VolumeID: vol.GetStorageVolumeId(), Node: node})
+		resp, err := plugin.AttachVolume(ctx, volume.AttachVolumeRequest{VolumeID: vol.GetStorageVolumeId(), Node: node, Block: isBlockVolume(actorTemplate, vol.GetName())})
 		if err != nil {
 			return nil, fmt.Errorf("failed to attach volume %q to node %q: %w", vol.GetStorageVolumeId(), node, err)
 		}
@@ -756,6 +756,14 @@ func (w *ActorWorkflow) ensureAteletRestored(ctx context.Context, actorRef resou
 	sandboxRuntime := toAteletSandboxRuntime(assignment.GetSandboxRuntime())
 	executionUID = uuid.NewString()
 
+	// Read before markBlockVolumesUsed raises it for this start.
+	blockUsedAfter := actor.GetStatus().GetExternalVolumes().GetBlockUsedAfterGeneration()
+	if mountsBlockVolumes(actorTemplate) {
+		if err := w.markBlockVolumesUsed(ctx, actorRef); err != nil {
+			return tele, 0, "", err
+		}
+	}
+
 	// New actor without any existing snapshots to restore from.
 	if snap == nil {
 		slog.InfoContext(ctx, "Actor has no snapshot; Booting from ActorTemplate spec")
@@ -799,6 +807,12 @@ func (w *ActorWorkflow) ensureAteletRestored(ctx context.Context, actorRef resou
 		fidelity = ateletpb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES
 	case runtimeIncompatible:
 		logRuntimeFallback(ctx, actorRef, assignment, requiredRuntime)
+		fidelity = ateletpb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS
+	case fidelity == ateletpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY && mountsBlockVolumes(actorTemplate) && snap.GetGeneration() <= blockUsedAfter:
+		slog.WarnContext(ctx, "A sandbox ran on the actor's block volumes after its snapshot; restoring without memory state",
+			slog.String("actor", actorRef.String()),
+			slog.Int("snapshot_generation", int(snap.GetGeneration())),
+			slog.Int("block_used_after_generation", int(blockUsedAfter)))
 		fidelity = ateletpb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS
 	}
 	tele.WireFidelity = ateattr.SnapshotFidelityValue(fidelity)
@@ -847,6 +861,35 @@ func (w *ActorWorkflow) ensureAteletRestored(ctx context.Context, actorRef resou
 			slog.String("restored_fidelity", ateattr.SnapshotFidelityValue(got)))
 	}
 	return tele, resp.GetWorkerEpoch(), executionUID, nil
+}
+
+// markBlockVolumesUsed records, before atelet can start a sandbox on the
+// actor's BLOCK volumes, that they may change after every snapshot it has had
+// so far. Every later snapshot comes from a suspend, which stops the sandbox,
+// so only those can restore memory over the volumes again.
+func (w *ActorWorkflow) markBlockVolumesUsed(ctx context.Context, actorRef resources.ActorRef) error {
+	latest, err := w.store.GetActor(ctx, actorRef)
+	if err != nil {
+		return err
+	}
+	gen := latest.GetStatus().GetLastAssignedGeneration()
+	if snapGen := snapshotToResume(latest.GetStatus()).GetGeneration(); snapGen > gen {
+		gen = snapGen
+	}
+	if latest.GetStatus().GetExternalVolumes().GetBlockUsedAfterGeneration() >= gen {
+		return nil
+	}
+	_, err = w.store.UpdateActor(ctx, actorRef, store.PreconditionFrom(latest), func(toUpdate *ateapi.Actor) error {
+		if toUpdate.Status.ExternalVolumes == nil {
+			return apierror.Internal("actor %s mounts block volumes but records no external volumes", actorRef)
+		}
+		toUpdate.Status.ExternalVolumes.BlockUsedAfterGeneration = gen
+		return nil
+	})
+	if errors.Is(err, store.ErrVersionConflict) {
+		return apierror.Aborted("concurrent update conflict, please retry").WithCause(err)
+	}
+	return err
 }
 
 // logRuntimeFallback records a resume that restores without memory state

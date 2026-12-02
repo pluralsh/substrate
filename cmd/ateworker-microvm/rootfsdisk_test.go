@@ -87,7 +87,7 @@ func TestRewriteUpperDiskPaths(t *testing.T) {
 	cfg := map[string]any{"disks": []any{
 		map[string]any{"path": "/var/lib/ate/actors/old/rootfs-upper/web" + upperDiskSuffix},
 	}}
-	changed, err := rewriteUpperDiskPaths(cfg, "config.json", "/var/lib/ate/actors/new/rootfs-upper")
+	changed, err := rewriteUpperDiskPaths(cfg, "config.json", "/var/lib/ate/actors/new/rootfs-upper", "/volumes", nil)
 	if err != nil || !changed {
 		t.Fatalf("rewriteUpperDiskPaths = %v, %v; want true, nil", changed, err)
 	}
@@ -95,12 +95,12 @@ func TestRewriteUpperDiskPaths(t *testing.T) {
 	if want := "/var/lib/ate/actors/new/rootfs-upper/web" + upperDiskSuffix; got != want {
 		t.Errorf("disk path = %q, want %q", got, want)
 	}
-	if changed, err := rewriteUpperDiskPaths(cfg, "config.json", "/var/lib/ate/actors/new/rootfs-upper"); err != nil || changed {
+	if changed, err := rewriteUpperDiskPaths(cfg, "config.json", "/var/lib/ate/actors/new/rootfs-upper", "/volumes", nil); err != nil || changed {
 		t.Errorf("second rewriteUpperDiskPaths = %v, %v; want false, nil", changed, err)
 	}
 	// A disk this worker never attaches is not repointed silently.
 	bad := map[string]any{"disks": []any{map[string]any{"path": "/elsewhere/disk.img"}}}
-	if _, err := rewriteUpperDiskPaths(bad, "config.json", "/x"); err == nil {
+	if _, err := rewriteUpperDiskPaths(bad, "config.json", "/x", "/volumes", nil); err == nil {
 		t.Error("rewriteUpperDiskPaths of a non-upper disk = nil error, want one")
 	}
 }

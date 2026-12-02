@@ -168,6 +168,7 @@ func appendExternalVolumes(workloadSpec *ateletpb.WorkloadSpec, template *ateapi
 					VolumeType:      volType,
 					VolumeContext:   volCtx,
 					PublishContext:  volumePublishContexts[vol.GetName()],
+					Block:           isBlockVolume(template, vol.GetName()),
 				},
 			})
 		}

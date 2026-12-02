@@ -565,6 +565,10 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 	if err != nil {
 		return err
 	}
+	disks, volumeDisks, err := blockVolumeDisks(disks, p.actorDirs.GetExternalVolumeMountsDir(), containers)
+	if err != nil {
+		return err
+	}
 	if err := checkUpperDiskSupport(disks, agentIsInit); err != nil {
 		return err
 	}
@@ -645,7 +649,7 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 	}()
 
 	// Post-boot kata-agent setup: sandbox, guest networking, start each container.
-	if err := s.startActorContainers(ctx, ac, actorUID, vsockPath, ctrs, diskMounts); err != nil {
+	if err := s.startActorContainers(ctx, ac, actorUID, vsockPath, ctrs, diskMounts, volumeDisks); err != nil {
 		return err
 	}
 	tContainers := time.Now()
@@ -713,7 +717,7 @@ func (s *AteWorkerService) buildActorContainers(actorUID string, actorDirs *atew
 			return nil, status.Errorf(codes.FailedPrecondition, "container %q is privileged, but this worker does not allow privileged actors (WorkerPool sandboxClasses[].allowPrivilegedActors)", cn)
 		}
 		spec := ocispec.Build(ocispec.Options{ActorUID: actorUID, ActorDirs: actorDirs, Container: c})
-		if err := ocispec.ShapeMicroVM(spec, ocispec.MicroVMOptions{ActorDirs: actorDirs, ContainerName: cn, Privileged: privileged}); err != nil {
+		if err := ocispec.ShapeMicroVM(spec, ocispec.MicroVMOptions{ActorDirs: actorDirs, ContainerName: cn, Privileged: privileged, BlockVolumes: blockVolumeNames(containers)}); err != nil {
 			return nil, fmt.Errorf("while shaping the OCI spec for %q: %w", cn, err)
 		}
 		// Compose the bundle rootfs from the node's cached image layers (an
@@ -774,7 +778,7 @@ func (s *AteWorkerService) stageMergedRootfs(ctx context.Context, rr resolvedRun
 			return nil, fmt.Errorf("while staging durable-dir volumes: %w", err)
 		}
 	}
-	if hasCsiVolumes(containers) {
+	if hasFilesystemCsiVolumes(containers) {
 		if err := s.stageCsiVolumes(ctx, id, actorDirs.GetExternalVolumeMountsDir()); err != nil {
 			return nil, fmt.Errorf("while staging CSI volumes: %w", err)
 		}
@@ -923,17 +927,19 @@ func buildFsConfigs(id string) []ch.FsConfig {
 // does at boot: establish the sandbox once (mounting the kataShared virtio-fs base),
 // configure guest networking (eth0 IP/MAC/MTU + routes) once, then start each
 // container on its own overlay rootfs. diskMounts has the guest mount of each
-// upper disk by container name. On failure it dumps guest diagnostics.
-func (s *AteWorkerService) startActorContainers(ctx context.Context, ac *kata.AgentClient, id, vsockPath string, ctrs []actorContainer, diskMounts map[string]*kata.UpperDisk) error {
+// upper disk by container name, and volumeDisks the guest mount of each block
+// CSI volume. On failure it dumps guest diagnostics.
+func (s *AteWorkerService) startActorContainers(ctx context.Context, ac *kata.AgentClient, id, vsockPath string, ctrs []actorContainer, diskMounts map[string]*kata.UpperDisk, volumeDisks []kata.UpperDisk) error {
 	// Establish the agent sandbox + the kataShared virtio-fs mount (every
 	// container's merged rootfs, durable volumes, CSI volumes, and system-info
 	// volumes). All containers share it, so use the first container's hostname.
 	tStart := time.Now()
 	sbCtx, sbCancel := context.WithTimeout(ctx, 20*time.Second)
 	err := ac.CreateSandboxForActor(sbCtx, kata.CreateSandboxOpts{
-		SandboxID:  id,
-		Hostname:   ctrs[0].spec.Hostname,
-		UpperDisks: sandboxUpperDisks(ctrs, diskMounts),
+		SandboxID:   id,
+		Hostname:    ctrs[0].spec.Hostname,
+		UpperDisks:  sandboxUpperDisks(ctrs, diskMounts),
+		VolumeDisks: volumeDisks,
 	})
 	sbCancel()
 	if err != nil {
