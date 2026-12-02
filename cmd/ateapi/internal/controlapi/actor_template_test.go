@@ -165,7 +165,7 @@ func TestCreateActorTemplate_DisablePrivilegedActors(t *testing.T) {
 			impl := newServiceImpl(persistence, nil, testGates)
 			impl.clusterSnapshotLocation = "gs://cluster-bucket/"
 			impl.disablePrivilegedActors = tt.disable
-			s := &RPCService{impl: impl}
+			s := &RPCService{gates: testGates, impl: impl}
 			ctx := context.Background()
 			if _, err := persistence.CreateAtespace(ctx, &ateapi.Atespace{Metadata: &ateapi.ResourceMetadata{Name: "ns1"}}); err != nil {
 				t.Fatalf("CreateAtespace failed: %v", err)
